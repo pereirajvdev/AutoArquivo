@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Iterable
 
-from .validators import name_key
+from .validators import TIPO_MATRICULA, TIPO_NOME, name_key
 
 
 @dataclass(frozen=True)
@@ -32,12 +32,21 @@ class Periodo:
 
 @dataclass(frozen=True)
 class Nome:
+    """Nome de servidor ou, na aba Férias, também uma matrícula (``tipo``).
+
+    ``texto`` guarda o nome ou a matrícula (só dígitos). O padrão ``tipo=Nome``
+    mantém o comportamento das demais abas.
+    """
+
     texto: str
     origem: str = "Manual"
+    tipo: str = TIPO_NOME
 
     @property
-    def chave(self) -> str:
-        return name_key(self.texto)
+    def chave(self) -> tuple[str, str]:
+        """Identidade para impedir duplicatas: o mesmo texto como nome e como matrícula não colide."""
+        valor = self.texto if self.tipo == TIPO_MATRICULA else name_key(self.texto)
+        return (self.tipo, valor)
 
 
 def combinar_registros(

@@ -11,6 +11,14 @@ Férias::
 
     python main.py --nomes "<json>" --saida "<dir>"
 
+Férias - Levantamento (modo ``--sec`` do AutoFérias; a planilha vem SEMPRE primeiro,
+pois ``--sec`` aceita uma data opcional e, antes dela, tentaria consumi-la)::
+
+    python main.py "<planilha.xlsx>" --sec [--saida "<dir>"] [--registros "<arquivo.json>"]
+
+``--registros`` é o caminho de um JSON ``{"registros": ["Nome", "12345"]}`` (nomes ou
+matrículas); ver ``write_registros_file``.
+
 FichaPDFToExcel (executado depois do AutoFicha)::
 
     python main.py "<pasta dos PDFs>"
@@ -22,7 +30,9 @@ portanto aspas, acentos e espaços do JSON chegam intactos em ``sys.argv``.
 from __future__ import annotations
 
 import json
+import os
 import subprocess
+import tempfile
 from pathlib import Path
 from typing import Iterable
 
@@ -34,6 +44,7 @@ ARG_PASTA = "--pasta"
 ARG_RETORNO = "--retorno"
 ARG_NOMES = "--nomes"
 ARG_SAIDA = "--saida"
+ARG_SEC = "--sec"
 
 
 def _json(data: object) -> str:
@@ -67,6 +78,41 @@ def build_registros_args(
 
 def build_ferias_args(nomes: Iterable[str], saida: Path) -> list[str]:
     return [ARG_NOMES, nomes_to_json(nomes), ARG_SAIDA, str(saida)]
+
+
+def registros_ferias_to_json(itens: Iterable[str]) -> str:
+    """``{"registros":["João Silva","12345"]}`` (nomes e matrículas na mesma lista)."""
+    return _json({"registros": list(itens)})
+
+
+def write_registros_file(itens: Iterable[str]) -> Path:
+    """Grava os registros num JSON temporário (UTF-8) e devolve o caminho.
+
+    Quem chama remove o arquivo ao terminar (ver ``ficha_result.discard``).
+    """
+    fd, name = tempfile.mkstemp(prefix="autoferias_registros_", suffix=".json")
+    path = Path(name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(registros_ferias_to_json(itens))
+    except OSError:
+        path.unlink(missing_ok=True)
+        raise
+    return path
+
+
+def build_levantamento_args(
+    planilha: Path,
+    saida: Path | None = None,
+    registros: Path | None = None,
+) -> list[str]:
+    """Argumentos do Levantamento (``--sec``). ``--saida`` e ``--registros`` são omitidos quando não informados."""
+    args = [str(planilha), ARG_SEC]
+    if saida is not None:
+        args += [ARG_SAIDA, str(saida)]
+    if registros is not None:
+        args += [ARG_REGISTROS, str(registros)]
+    return args
 
 
 def resolve_pdf_dir(pasta: str | Path | None, planilha: str | Path | None) -> Path | None:

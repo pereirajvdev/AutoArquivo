@@ -21,6 +21,7 @@ from ..models import Nome, Periodo, Registro
 from ..validators import (
     ValidationError,
     normalize_matricula,
+    parse_identificadores,
     parse_name,
     parse_period,
 )
@@ -157,6 +158,23 @@ class _NomeDialog(_BaseEditDialog):
         return parse_name(self.edit.text())
 
 
+class _IdentificadorDialog(_BaseEditDialog):
+    """Edita um nome OU uma matrícula (aba Férias)."""
+
+    def __init__(self, parent, current: str) -> None:
+        super().__init__("Editar nome ou matrícula", parent)
+        self.edit = _line(current)
+        self.edit.setMinimumWidth(320)
+        self.form.addRow("Nome ou matrícula", self.edit)
+        self.edit.setFocus()
+
+    def collect(self) -> tuple[str, str]:
+        entradas = parse_identificadores(self.edit.text())
+        if len(entradas) != 1:
+            raise ValidationError("Informe apenas um nome ou uma matrícula por vez ao editar.")
+        return entradas[0]
+
+
 # Editores usados pelas tabelas: recebem (parent, item) e devolvem o novo item ou None.
 def edit_matricula(parent: QWidget, current: str) -> str | None:
     dialog = _MatriculaDialog(parent, current)
@@ -178,6 +196,15 @@ def edit_nome(parent: QWidget, current: Nome) -> Nome | None:
     if dialog.exec() != QDialog.DialogCode.Accepted:
         return None
     return Nome(dialog.value, current.origem)
+
+
+def edit_identificador(parent: QWidget, current: Nome) -> Nome | None:
+    """Edita um item "nome ou matrícula"; o tipo é reconhecido pelo que foi digitado."""
+    dialog = _IdentificadorDialog(parent, current.texto)
+    if dialog.exec() != QDialog.DialogCode.Accepted:
+        return None
+    tipo, texto = dialog.value
+    return Nome(texto, current.origem, tipo)
 
 
 Editor = Callable[[QWidget, object], object]

@@ -11,6 +11,10 @@ from typing import Any
 YEAR_MIN = 1900
 YEAR_MAX = 2100
 
+# Tipos de identificador de servidor (aba Férias).
+TIPO_NOME = "Nome"
+TIPO_MATRICULA = "Matrícula"
+
 
 class ValidationError(ValueError):
     """Erro de validação com mensagem pronta para o usuário."""
@@ -154,6 +158,21 @@ def parse_name(raw: Any) -> str:
 def name_key(name: str) -> str:
     """Chave de comparação: ignora caixa, acentos e espaços repetidos."""
     return strip_accents(normalize_name(name)).casefold()
+
+
+def parse_identificadores(raw: Any) -> list[tuple[str, str]]:
+    """Interpreta o que foi digitado como nome OU matrícula(s): ``[(tipo, texto), ...]``.
+
+    * com ao menos uma letra => um único **nome** (``"João da Silva"``);
+    * sem letras => **matrícula(s)**, como em ``parse_matriculas``: ``"1234"``,
+      ``"1.234"`` ou várias separadas por vírgula, ponto e vírgula ou espaço.
+    """
+    text = normalize_name(raw)
+    if not text:
+        raise ValidationError("Informe um nome ou uma matrícula.")
+    if any(c.isalpha() for c in text):
+        return [(TIPO_NOME, parse_name(text))]
+    return [(TIPO_MATRICULA, mat) for mat in parse_matriculas(text)]
 
 
 # ------------------------------------------------------------- arquivos/pastas
