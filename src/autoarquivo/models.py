@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Iterable
+from typing import Collection, Iterable
 
 from .validators import (
     TIPO_MATRICULA,
@@ -82,6 +82,81 @@ def combinar_registros(
     for reg in importados:
         _add(reg)
     return resultado
+
+
+def gerar_registros(matriculas: Iterable[str], periodo: Periodo) -> list[Registro]:
+    """Matrículas x um período (entrada manual) -> registros, sem repetir a combinação completa."""
+    return combinar_registros(matriculas, [periodo], [])
+
+
+def validar_registros(registros: Iterable[Registro]) -> tuple[Registro, ...]:
+    """Cópia imutável e validada dos registros da tabela, no formato aceito pelos scripts.
+
+    Cada linha é revalidada (matrícula numérica, anos de 4 dígitos, início <= fim). Linhas
+    inválidas interrompem o envio, com o número da linha; combinações idênticas
+    ``(matrícula, início, fim)`` aparecem uma única vez. Períodos sobrepostos NÃO são fundidos.
+    """
+    itens = list(registros)
+    if not itens:
+        raise ValidationError("Não há registros para enviar. Adicione matrículas e períodos "
+                              "ou importe uma planilha.")
+    vistos: set[tuple[str, int, int]] = set()
+    validos: list[Registro] = []
+    for numero, reg in enumerate(itens, start=1):
+        try:
+            matricula = normalize_matricula(reg.matricula)
+            inicio, fim = parse_period(reg.inicio, reg.fim)
+        except ValidationError as exc:
+            raise ValidationError(f"Registro {numero} inválido: {exc}") from exc
+        novo = Registro(matricula, inicio, fim)
+        if novo.chave not in vistos:
+            vistos.add(novo.chave)
+            validos.append(novo)
+    return tuple(validos)
+
+
+@dataclass(frozen=True)
+class MesclaImportacao:
+    registros: list[Registro]
+    adicionados: int = 0
+    removidos: int = 0
+    ignorados: int = 0  # linhas da planilha que o usuário já editou/removeu: não são readicionadas
+
+
+def mesclar_importacao(
+    atuais: Iterable[Registro],
+    importacao_anterior: Collection[Registro],
+    nova: Iterable[Registro],
+) -> MesclaImportacao:
+    """Combina uma (nova) importação com a tabela "Registros que serão enviados".
+
+    * linhas manuais e linhas editadas pelo usuário nunca são alteradas;
+    * linhas da importação anterior que continuam intactas e não estão na nova são retiradas
+      (substituição da planilha); as que estão nas duas permanecem;
+    * linhas da nova planilha que vieram da importação anterior e já não estão na tabela
+      (o usuário as editou ou removeu) não voltam silenciosamente: contam em ``ignorados``;
+    * a identidade é sempre ``(matrícula, início, fim)``; nada é fundido nem duplicado.
+    """
+    atuais = list(atuais)
+    atuais_chaves = {r.chave for r in atuais}
+    anteriores = {r.chave for r in importacao_anterior}
+    ausentes = anteriores - atuais_chaves
+    novos: dict[tuple[str, int, int], Registro] = {}
+    for reg in nova:
+        novos.setdefault(reg.chave, reg)
+
+    mantidos = [r for r in atuais if r.chave not in anteriores or r.chave in novos]
+    mantidos_chaves = {r.chave for r in mantidos}
+    adicionar: list[Registro] = []
+    ignorados = 0
+    for chave, reg in novos.items():
+        if chave in mantidos_chaves:
+            continue
+        if chave in ausentes:
+            ignorados += 1
+            continue
+        adicionar.append(reg)
+    return MesclaImportacao(mantidos + adicionar, len(adicionar), len(atuais) - len(mantidos), ignorados)
 
 
 # ------------------------------------------------- edição direta nas tabelas

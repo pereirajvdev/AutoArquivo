@@ -1,11 +1,15 @@
-"""Retorno estruturado do AutoFicha (arquivo JSON), sem dependência de Qt.
+"""Retorno estruturado do AutoFicha e do JMSFicha (arquivo JSON), sem dependência de Qt.
 
-O AutoFicha grava, em ``--retorno``, quais pastas de servidores receberam ao
-menos um PDF. O painel usa *somente* essa lista (nunca varre diretórios)::
+Os scripts gravam, em ``--retorno``, quais pastas de servidores receberam ao menos um PDF.
+O painel usa *somente* essa lista (nunca varre diretórios). Há dois contratos:
 
-    {"sucesso": true,
-     "pastas_processadas": ["C:/Servidores/Servidor A", "C:/Servidores/Servidor B"],
-     "total_pastas": 2, "total_fichas_salvas": 5, "falhas": [], "erro": ""}
+* AutoFicha: ``{"status": "sucesso", "sucesso": true, "pastas_processadas": [...],
+  "total_pastas": 2, "total_fichas_salvas": 5, "falhas": [], "erro": ""}``
+* JMSFicha: ``status`` = ``sucesso_total`` | ``sucesso_parcial`` | ``falha`` (``sucesso`` pode
+  ser ``false`` mesmo com PDFs salvos: é sucesso parcial) e o mesmo conjunto de campos.
+
+Os dois são normalizados em ``FichaResult.status`` (``STATUS_*``). A leitura NÃO depende do
+código de saída do processo: o JSON é lido e validado em qualquer caso.
 """
 
 from __future__ import annotations
@@ -21,17 +25,29 @@ from typing import Any
 log = logging.getLogger(__name__)
 
 
+STATUS_TOTAL = "sucesso_total"
+STATUS_PARCIAL = "sucesso_parcial"
+STATUS_FALHA = "falha"
+
+_STATUS_ALIASES = {
+    "sucesso_total": STATUS_TOTAL, "sucesso": STATUS_TOTAL, "ok": STATUS_TOTAL,
+    "sucesso_parcial": STATUS_PARCIAL, "parcial": STATUS_PARCIAL,
+    "falha": STATUS_FALHA, "erro": STATUS_FALHA, "falhou": STATUS_FALHA,
+}
+
+
 class FichaResultError(Exception):
     """Retorno ausente, ilegível ou inconsistente (mensagem pronta para o log/usuário)."""
 
 
 @dataclass(frozen=True)
 class FichaResult:
-    sucesso: bool
+    status: str                      # STATUS_TOTAL | STATUS_PARCIAL | STATUS_FALHA
     pastas: tuple[Path, ...] = ()
     total_fichas: int = 0
-    falhas: tuple[dict, ...] = field(default_factory=tuple)
+    falhas: tuple[object, ...] = field(default_factory=tuple)  # dict ou texto, como enviado
     erro: str = ""
+    sucesso: bool | None = None      # campo "sucesso" bruto (None se ausente); NÃO prova ausência de PDFs
 
 
 def new_return_file() -> Path:
@@ -75,8 +91,16 @@ def read_ficha_result(path: Path) -> FichaResult:
         raise FichaResultError("O retorno do AutoFicha tem formato inesperado (esperado um objeto JSON).")
 
     sucesso = data.get("sucesso")
-    if not isinstance(sucesso, bool):
+    if sucesso is not None and not isinstance(sucesso, bool):
         raise FichaResultError("Retorno inválido: o campo 'sucesso' deve ser verdadeiro ou falso.")
+    bruto = data.get("status")
+    if bruto is not None and not isinstance(bruto, str):
+        raise FichaResultError("Retorno inválido: o campo 'status' deve ser um texto.")
+    status_norm = _STATUS_ALIASES.get(bruto.strip().casefold()) if isinstance(bruto, str) else None
+    if bruto is None and sucesso is None:
+        raise FichaResultError("Retorno inválido: faltam os campos 'status' e 'sucesso'.")
+    if isinstance(bruto, str) and status_norm is None and sucesso is None:
+        raise FichaResultError(f"Retorno inválido: status desconhecido ({bruto!r}).")
 
     raw = data.get("pastas_processadas")
     if not isinstance(raw, list):
@@ -97,12 +121,16 @@ def read_ficha_result(path: Path) -> FichaResult:
         vistas.add(key)
         pastas.append(pasta)
 
+    if status_norm is None:  # só o booleano: sucesso com pastas = total; false com pastas = parcial
+        status_norm = STATUS_TOTAL if sucesso else (STATUS_PARCIAL if pastas else STATUS_FALHA)
+
     falhas = data.get("falhas")
     erro = data.get("erro")
     return FichaResult(
-        sucesso=sucesso,
+        status=status_norm,
         pastas=tuple(pastas),
         total_fichas=_as_int(data.get("total_fichas_salvas")),
-        falhas=tuple(f for f in falhas if isinstance(f, dict)) if isinstance(falhas, list) else (),
+        falhas=tuple(f for f in falhas if isinstance(f, (dict, str)) and f) if isinstance(falhas, list) else (),
         erro=erro if isinstance(erro, str) else "",
+        sucesso=sucesso,
     )

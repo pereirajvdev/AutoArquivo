@@ -6,7 +6,9 @@ erro/conclusão vai para o ``StatusLabel``; aqui restam as confirmações de dec
 
 from __future__ import annotations
 
-from PySide6.QtWidgets import QMessageBox, QWidget
+from pathlib import Path
+
+from PySide6.QtWidgets import QInputDialog, QMessageBox, QWidget
 
 
 def confirm(parent: QWidget | None, title: str, text: str,
@@ -39,3 +41,13 @@ def show_warning(parent: QWidget | None, title: str, text: str, details: str = "
 
 def show_info(parent: QWidget | None, title: str, text: str) -> None:
     QMessageBox(QMessageBox.Icon.Information, title, text, QMessageBox.StandardButton.Ok, parent).exec()
+
+
+def choose_folder(parent: QWidget | None, pastas: list[Path], title: str = "Pasta de destino",
+                  text: str = "Escolha, entre as pastas retornadas, a que receberá os arquivos:") -> Path | None:
+    """Escolha explícita de UMA das pastas dadas; ``None`` se o usuário cancelar."""
+    rotulos = [str(p) for p in pastas]
+    escolhido, ok = QInputDialog.getItem(parent, title, text, rotulos, 0, False)
+    if not ok or escolhido not in rotulos:
+        return None
+    return pastas[rotulos.index(escolhido)]

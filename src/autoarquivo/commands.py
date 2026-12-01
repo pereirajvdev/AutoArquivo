@@ -1,11 +1,16 @@
 """Convenção de argumentos enviados aos scripts externos.
 
-Ficha e Faltas::
+JMSFicha e Faltas::
 
     python main.py --servidores "<dir>" --registros "<json>" [--pasta "<dir>"]
 
-Somente Ficha aceita, além disso, ``--retorno "<arquivo.json>"``: o AutoFicha grava
-ali as pastas que receberam PDFs (ver ``ficha_result.py``).
+AutoFicha::
+
+    python main.py --registros "<json>" --retorno "<arquivo.json>" [--pasta "<dir>"]
+
+AutoFicha e JMSFicha aceitam ``--retorno``: gravam ali as pastas que receberam PDFs
+(ver ``ficha_result.py``; o JSON é lido mesmo quando o código de saída é diferente de zero,
+como numa execução parcial do JMSFicha).
 
 Férias::
 
@@ -67,12 +72,25 @@ def build_registros_args(
     pasta: Path | None = None,
     retorno: Path | None = None,
 ) -> list[str]:
-    """Argumentos de Ficha e Faltas. ``--pasta`` e ``--retorno`` são omitidos quando não informados."""
+    """Argumentos de JMSFicha e Faltas. ``--pasta`` e ``--retorno`` são opcionais."""
     args = [ARG_SERVIDORES, str(servidores), ARG_REGISTROS, registros_to_json(registros)]
     if pasta is not None:
         args += [ARG_PASTA, str(pasta)]
     if retorno is not None:
         args += [ARG_RETORNO, str(retorno)]
+    return args
+
+
+def build_autoficha_args(
+    registros: Iterable[Registro],
+    retorno: Path,
+    pasta: Path | None = None,
+) -> list[str]:
+    """Argumentos do AutoFicha: registros JSON e retorno, sem diretório de servidores."""
+    args = [ARG_REGISTROS, registros_to_json(registros)]
+    if pasta is not None:
+        args += [ARG_PASTA, str(pasta)]
+    args += [ARG_RETORNO, str(retorno)]
     return args
 
 

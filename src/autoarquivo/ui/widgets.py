@@ -351,6 +351,9 @@ class ManagedTable(QWidget):
         nouns: tuple[str, str],
         empty_text: str = "Nenhum item adicionado.",
         parent: QWidget | None = None,
+        *,
+        remove_text: str = "Remover",
+        clear_text: str = "Limpar tudo",
     ) -> None:
         super().__init__(parent)
         self.model = model
@@ -363,8 +366,8 @@ class ManagedTable(QWidget):
             self.table.enable_inline_edit()
 
         self.btn_edit = make_button("Editar", "edit", tooltip="Editar a célula selecionada (ou dois cliques / F2)")
-        self.btn_remove = make_button("Remover", "trash", "danger", "Remover os itens selecionados (Delete)")
-        self.btn_clear = make_button("Limpar tudo", None, "ghost", "Remover todos os itens")
+        self.btn_remove = make_button(remove_text, "trash", "danger", f"{remove_text}: itens selecionados (Delete)")
+        self.btn_clear = make_button(clear_text, None, "ghost", "Remover todos os itens")
         self.count = QLabel()
         self.count.setObjectName("muted")
 
@@ -421,15 +424,17 @@ class ManagedTable(QWidget):
         if not rows:
             return
         noun = self._nouns[0] if len(rows) == 1 else self._nouns[1]
+        alvos = [self.model.item_at(r) for r in rows]  # por identidade: índices podem mudar durante a confirmação
         if confirm(self, "Remover", f"Deseja remover {len(rows)} {noun} da lista?",
                    "Remover", danger=True):
-            self.model.remove_rows(rows)
+            atuais = self.model.items()
+            self.model.remove_rows([i for i, item in enumerate(atuais) if any(item is a for a in alvos)])
 
     def clear_all(self) -> None:
         if len(self.model) and confirm(
                 self, "Limpar lista",
                 f"Deseja remover todos os {len(self.model)} {self._nouns[1]} da lista?",
-                "Limpar tudo", danger=True):
+                self.btn_clear.text() or "Limpar tudo", danger=True):
             self.model.clear()
 
 

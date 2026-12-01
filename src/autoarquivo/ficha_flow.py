@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
 
+from .ficha_result import STATUS_PARCIAL, STATUS_TOTAL, FichaResult
 from .launch import Launch
 from .models import Registro
 
@@ -46,7 +47,7 @@ class FichaStep:
     key: str
     registros: list[Registro]
     launch: Launch
-    servidores: Path
+    servidores: Path | None
     pasta: Path | None = None
     retorno: Path | None = None
 
@@ -139,3 +140,65 @@ class ExcelBatch:
         parts = [f"{pasta}\n    {motivo}" for pasta, motivo in self.falhas]
         parts += [f"{pasta}\n    Não processada (execução cancelada)." for pasta in self.nao_processadas]
         return "\n".join(parts)
+
+
+# ------------------------------------------------------------ avaliação de uma etapa
+@dataclass(frozen=True)
+class AvaliacaoFicha:
+    """Resultado da avaliação de uma etapa (AutoFicha/JMSFicha).
+
+    ``state``: ``PRONTO`` (total), ``PARCIAL`` (há pastas válidas, mas com falhas/código != 0),
+    ``SEM_FICHAS`` ou ``ERRO``. ``pastas`` vem só do JSON de retorno.
+    """
+
+    state: FichaState
+    detail: str = ""
+    pastas: tuple[Path, ...] = ()
+    fichas: int = 0
+
+    @property
+    def parcial(self) -> bool:
+        return self.state is FichaState.PARCIAL
+
+
+def avaliar_execucao(run_status: str, run_message: str, parsed: FichaResult | None,
+                     read_error: str, nome: str) -> AvaliacaoFicha:
+    """Combina (1) o resultado do processo, (2) o JSON, (3) o status, (4) as pastas, (5) as falhas.
+
+    O código de saída NUNCA decide sozinho se houve PDFs: com JSON válido e pastas processadas,
+    um código != 0 (ou um status parcial/falha) resulta em ``PARCIAL``, e as pastas são aproveitadas.
+    ``run_status``: success | failed | cancelled | error (ver ``RunResult``).
+    """
+    if run_status == "cancelled":
+        return AvaliacaoFicha(FichaState.ERRO, "Execução cancelada pelo usuário.",
+                              parsed.pastas if parsed else ())
+    processo_ok = run_status == "success"
+
+    if parsed is None:
+        if processo_ok:
+            return AvaliacaoFicha(FichaState.ERRO, (
+                f"O {nome} terminou, mas o retorno é inválido; "
+                f"o botão 'Gerar Excel das Fichas' permanece bloqueado.\n{read_error}"))
+        return AvaliacaoFicha(FichaState.ERRO, (
+            f"{run_message}\n{read_error}\n"
+            "Sem retorno válido não é possível saber se alguma ficha foi salva; confira as pastas."))
+
+    partes: list[str] = []
+    if not processo_ok:
+        partes.append(run_message)
+    if parsed.status != STATUS_TOTAL:
+        partes.append(f"O {nome} informou resultado "
+                      f"{'parcial' if parsed.status == STATUS_PARCIAL else 'com falha'}.")
+    if parsed.erro:
+        partes.append(f"{nome}: {parsed.erro}")
+    if parsed.falhas:
+        partes.append(f"{len(parsed.falhas)} falha(s) informada(s) pelo {nome}.")
+
+    if not parsed.pastas:
+        if processo_ok and parsed.status == STATUS_TOTAL and not parsed.falhas:
+            return AvaliacaoFicha(FichaState.SEM_FICHAS, f"O {nome} terminou, mas nenhuma ficha foi salva.")
+        return AvaliacaoFicha(FichaState.ERRO, "\n".join(partes) or f"O {nome} informou falha no retorno.")
+
+    if partes:  # há pastas válidas, mas algo deu errado: resultado parcial (pastas aproveitadas)
+        return AvaliacaoFicha(FichaState.PARCIAL, "\n".join(partes), parsed.pastas, parsed.total_fichas)
+    return AvaliacaoFicha(FichaState.PRONTO, "", parsed.pastas, parsed.total_fichas)
