@@ -110,6 +110,14 @@ QHeaderView::section {
 }
 QTableCornerButton::section { background: $bg; border: none; }
 
+/* ---------- status (feedback integrado) ---------- */
+QLabel#statusLabel { border-radius: 6px; padding: 5px 12px; color: $muted; font-weight: 500; }
+QLabel#statusLabel[kind="running"] { background: $primary_soft; color: $primary; }
+QLabel#statusLabel[kind="ok"] { background: #DCFCE7; color: $success; }
+QLabel#statusLabel[kind="warn"] { background: #FEF3C7; color: #92400E; }
+QLabel#statusLabel[kind="error"] { background: #FEE2E2; color: $danger; }
+QTableView QLineEdit { border: 1px solid $primary; border-radius: 0; padding: 0 4px; }
+
 /* ---------- log ---------- */
 QPlainTextEdit#log {
     background: #0B1220; color: #E2E8F0; border: 1px solid #1E293B; border-radius: 8px;

@@ -3,8 +3,9 @@
 * "Executar férias": fluxo original (``--nomes`` / ``--saida``).
 * "Levantamento": roda o AutoFérias em modo ``--sec`` sobre a planilha selecionada,
   enviando a lista da tabela (nomes e matrículas) em ``--registros`` (JSON temporário)
-  e, se preenchido, o diretório de saída em ``--saida``. A planilha é obrigatória; a
-  saída é opcional e vem preenchida com a pasta da planilha (editável).
+  e, se preenchido, o diretório de saída em ``--saida``.
+
+A tabela de nomes/matrículas é editável direto na célula (coluna "Nome ou matrícula").
 """
 
 from __future__ import annotations
@@ -19,7 +20,7 @@ from ..commands import build_ferias_args, build_levantamento_args, write_registr
 from ..config import ModuleSpec
 from ..ficha_result import discard
 from ..launch import resolve_launch
-from ..models import Nome
+from ..models import Nome, editar_identificador
 from ..runner import RunResult
 from ..spreadsheet import SpreadsheetError, read_nomes
 from ..table_model import ItemTableModel
@@ -30,16 +31,17 @@ from ..validators import (
     validate_file,
 )
 from .base_page import AppContext, ModulePage, column_layout, guarded, scroll_column
-from .dialogs import confirm, edit_identificador, show_error
+from .dialogs import confirm
 from .run_panel import RunPanel
-from .widgets import Card, FeedbackLabel, ManagedTable, PathSelector, make_button, plural, set_prop
+from .widgets import Card, ManagedTable, PathSelector, make_button, plural, set_prop
 
 
 class FeriasPage(ModulePage):
     def __init__(self, spec: ModuleSpec, ctx: AppContext, parent: QWidget | None = None) -> None:
         super().__init__(spec, ctx, parent)
         self.m_nomes = ItemTableModel(["Nome ou matrícula", "Tipo", "Origem"],
-                                      lambda n: (n.texto, n.tipo, n.origem), key=lambda n: n.chave)
+                                      lambda n: (n.texto, n.tipo, n.origem), key=lambda n: n.chave,
+                                      editable_columns=(0,), setter=editar_identificador)
         self.btn_levantamento: QPushButton | None = None
         self._registros_tmp: Path | None = None   # JSON temporário do Levantamento em curso
         self._saida_sugerida = ""                 # última pasta preenchida automaticamente em "Saída"
@@ -48,6 +50,7 @@ class FeriasPage(ModulePage):
         self.run_panel.startRequested.connect(self._on_start)
         self.run_panel.runningChanged.connect(self._on_running_changed)
         self.run_panel.finished.connect(self._on_run_finished)
+        self.run_panel.statusMessage.connect(self.show_status)
         self._refresh_resumo()
 
     def _build_ui(self) -> None:
@@ -57,7 +60,8 @@ class FeriasPage(ModulePage):
         # --- nomes
         nomes = Card("Nomes e matrículas",
                      "Adicione manualmente (várias matrículas separadas por vírgula) ou importe de uma "
-                     "planilha. Duplicatas são ignoradas.", "plus")
+                     "planilha. Duplicatas são ignoradas. Dois cliques numa célula (ou F2) para editar.",
+                     "plus")
         self.ed_nome = QLineEdit()
         self.ed_nome.setPlaceholderText("Nome completo ou matrícula (ex.: 1234 ou 1.234)")
         btn = make_button("Adicionar", "plus", "primary")
@@ -66,10 +70,9 @@ class FeriasPage(ModulePage):
         row.addWidget(self.ed_nome, 1)
         row.addWidget(btn)
         nomes.add(row)
-        self.fb_nome = FeedbackLabel()
-        nomes.add(self.fb_nome)
-        self.t_nomes = ManagedTable(self.m_nomes, ("registro", "registros"), edit_identificador,
+        self.t_nomes = ManagedTable(self.m_nomes, ("registro", "registros"),
                                     "Nenhum nome ou matrícula adicionado.")
+        self.t_nomes.messageRaised.connect(self.show_status)
         nomes.add(self.t_nomes)
         btn.clicked.connect(self._add_nome)
         self.ed_nome.returnPressed.connect(self._add_nome)
@@ -122,62 +125,52 @@ class FeriasPage(ModulePage):
         splitter.setStretchFactor(1, 6)
         splitter.setChildrenCollapsible(False)
 
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(24, 20, 24, 16)
-        layout.setSpacing(16)
-        layout.addLayout(self._header_row())
-        layout.addWidget(splitter, 1)
-
-    def _header_row(self) -> QHBoxLayout:
-        """Cabeçalho padrão com o botão "Levantamento" à direita (como o "Gerar Excel" da Ficha)."""
-        row = QHBoxLayout()
-        row.setContentsMargins(0, 0, 0, 0)
-        row.setSpacing(12)
-        row.addWidget(self.make_header(), 1)
         self.btn_levantamento = make_button(
             "Levantamento", "clipboard",
             tooltip="Executa o AutoFérias em modo --sec (levantamento por secretaria) na planilha selecionada.")
         self.btn_levantamento.clicked.connect(self._on_levantamento)
-        row.addWidget(self.btn_levantamento, 0, Qt.AlignmentFlag.AlignVCenter)
-        return row
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(24, 20, 24, 16)
+        layout.setSpacing(16)
+        layout.addLayout(self.make_toolbar([self.btn_levantamento]))
+        layout.addWidget(splitter, 1)
 
     # ------------------------------------------------------------------ nomes
     @guarded
     def _add_nome(self) -> None:
         try:
             entradas = parse_identificadores(self.ed_nome.text())
-        except ValidationError as exc:
+        except ValidationError:
             set_prop(self.ed_nome, "invalid", True)
-            self.fb_nome.show_message(str(exc), "error")
-            return
+            raise
         novos, repetidos = self.m_nomes.add_many(Nome(texto, "Manual", tipo) for tipo, texto in entradas)
         if novos == 0:
             set_prop(self.ed_nome, "invalid", True)
-            self.fb_nome.show_message(
-                "Este item já foi adicionado." if len(entradas) == 1 else "Todas as matrículas já foram adicionadas.",
-                "error")
-            return
+            raise ValidationError(
+                "Este item já foi adicionado." if len(entradas) == 1 else "Todas as matrículas já foram adicionadas.")
         if len(entradas) == 1:
             msg = f"'{entradas[0][1]}' adicionado."
         else:
             msg = f"{plural(novos, 'matrícula adicionada', 'matrículas adicionadas')}."
             if repetidos:
                 msg += f" {repetidos} já existente(s) ignorada(s)."
-        self.fb_nome.show_message(msg, "ok")
+        self.show_status("ok", msg)
         self.ed_nome.clear()
         self.ed_nome.setFocus()
 
     def _on_planilha(self, path: str) -> None:
         if not path:
             return
+        self.show_status("running", "Carregando planilha…")
         try:
             result = read_nomes(path)
         except SpreadsheetError as exc:
-            show_error(self, "Não foi possível ler a planilha", str(exc))
+            self.show_status("error", f"Não foi possível ler a planilha: {exc}", str(exc))
             self.sel_planilha.set_path("")
             return
         except Exception as exc:  # noqa: BLE001
-            show_error(self, "Erro inesperado", f"Falha ao interpretar a planilha:\n{exc}")
+            self.show_status("error", f"Falha ao interpretar a planilha: {exc}", "Consulte o log.")
             self.sel_planilha.set_path("")
             return
         novos, ja_existentes = self.m_nomes.add_many(Nome(n, "Planilha") for n in result.nomes)
@@ -189,12 +182,10 @@ class FeriasPage(ModulePage):
             info += " Saída preenchida com a pasta da planilha."
         self.lbl_planilha.setText(info)
         self.ctx.notify(f"Planilha importada: {Path(path).name}")
+        self.show_status("ok", f"Planilha carregada com sucesso. {info}")
 
     def _sugerir_saida(self, planilha: Path) -> bool:
-        """Preenche "Diretório de saída" com a pasta da planilha, sem sobrescrever uma escolha manual.
-
-        Só altera o campo se estiver vazio ou ainda com o valor sugerido antes (outra planilha).
-        """
+        """Preenche "Diretório de saída" com a pasta da planilha, sem sobrescrever uma escolha manual."""
         atual = self.sel_saida.path()
         if atual and os.path.normcase(atual) != os.path.normcase(self._saida_sugerida):
             return False
@@ -211,7 +202,7 @@ class FeriasPage(ModulePage):
     # --------------------------------------------------------------- execução
     @guarded
     def _on_start(self) -> None:
-        nomes = [n.texto for n in self.m_nomes.items()]
+        nomes = [n.texto for n in self.m_nomes.items()]  # valores atuais (inclui edições)
         if not nomes:
             raise ValidationError("Adicione ao menos um nome (manualmente ou por planilha) antes de executar.")
         saida = validate_directory(self.sel_saida.path(), "Diretório de saída")
@@ -237,6 +228,7 @@ class FeriasPage(ModulePage):
                 "Nenhum nome ou matrícula foi informado.\n\n"
                 "O Levantamento processará TODAS as linhas da planilha. Deseja continuar?",
                 "Processar tudo"):
+            self.show_status("warn", "Levantamento cancelado.")
             return
         launch = resolve_launch(self.ctx.settings, self.spec.key)  # valida antes de criar o temporário
 

@@ -8,7 +8,7 @@ from PySide6.QtWidgets import QApplication, QHBoxLayout, QLabel, QProgressBar, Q
 from ..commands import format_command
 from ..launch import Launch
 from ..runner import RunResult, ScriptRunner
-from .dialogs import confirm, show_error, show_info, show_warning
+from .dialogs import confirm
 from .widgets import Card, LogPanel, make_button, set_prop
 
 
@@ -17,12 +17,14 @@ class RunPanel(Card):
 
     A página dona decide *quando* executar (``startRequested``) e chama
     :meth:`execute` depois de validar os dados. Ao terminar, ``finished`` entrega
-    o :class:`RunResult` para que a página reaja ao resultado.
+    o :class:`RunResult`. Mensagens ao usuário saem em ``statusMessage(tipo, texto)``
+    (``running`` | ``ok`` | ``warn`` | ``error``), exibidas no label da página.
     """
 
     startRequested = Signal()
     runningChanged = Signal(bool)
     finished = Signal(object)  # RunResult
+    statusMessage = Signal(str, str)
 
     def __init__(self, start_text: str = "Iniciar", parent: QWidget | None = None) -> None:
         super().__init__("Execução", "Acompanhe o andamento e o resultado da automação.",
@@ -73,24 +75,23 @@ class RunPanel(Card):
     def execute(self, launch: Launch, args: list[str], task: str = "", quiet: bool = False) -> None:
         """Inicia o script. Nunca permite duas execuções simultâneas do módulo.
 
-        ``task`` (opcional) nomeia a etapa nas mensagens ao usuário, para
-        distinguir execuções diferentes que compartilham este painel.
-        ``quiet`` suprime os diálogos de fim de execução (a página dona passa a
-        mostrar o seu próprio, p.ex. um resumo único após várias execuções em fila).
+        ``task`` (opcional) nomeia a etapa nas mensagens. ``quiet`` suprime a mensagem
+        final de conclusão (a página dona publica a sua, p.ex. um resumo após uma fila).
         """
         if self.is_running:
-            show_warning(self, "Execução em andamento", "Este módulo já está em execução.")
+            self.statusMessage.emit("warn", "Este módulo já está em execução. Aguarde o término.")
             return
         self._task = task
         self._quiet = quiet
         self.log.append("info", "Comando: " + format_command(launch.python, launch.script, args))
         self._set_running(True)
+        self.statusMessage.emit("running", f"Executando {task}…" if task else "Executando automação…")
         try:
             self.runner.start(launch.python, launch.script, args)
         except Exception as exc:  # noqa: BLE001 - a UI não pode cair
             self._set_running(False)
             self.log.append("err", str(exc))
-            show_error(self, "Falha ao iniciar", str(exc))
+            self.statusMessage.emit("error", f"Falha ao iniciar: {exc}")
 
     def shutdown(self) -> None:
         self.runner.shutdown()
@@ -141,18 +142,17 @@ class RunPanel(Card):
         # modo e a tarefa desta execução são lidos ANTES de emitir.
         quiet, task = self._quiet, self._task
 
-        # Avisa a página antes dos diálogos modais, para que ela atualize seus controles.
+        # Avisa a página antes, para que ela atualize seus controles.
         self.finished.emit(result)
 
         if quiet:
             return
         QApplication.alert(self.window())  # pisca a barra de tarefas se estiver em segundo plano
-        subject = f"A etapa '{task}'" if task else "A automação"
         if result.status == "success":
-            show_info(self, "Automação concluída", f"{subject} foi concluída com sucesso.\n"
-                      f"Código de retorno: {code}.")
+            subject = f"{task}: processamento" if task else "Processamento"
+            self.statusMessage.emit("ok", f"{subject} concluído com sucesso (código {code}).")
         elif result.status == "cancelled":
-            show_warning(self, "Execução cancelada", result.message)
+            self.statusMessage.emit("warn", result.message)
         else:
-            show_error(self, "Falha na automação", result.message,
-                       "Consulte a área de log para ver as mensagens do script (stderr).")
+            self.statusMessage.emit(
+                "error", f"Falha na automação: {result.message} Veja o log (stderr).")

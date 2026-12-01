@@ -1,8 +1,8 @@
 """Módulo Licenças: coleta de nomes e planilha. A execução será integrada futuramente.
 
-A página já expõe os dados prontos para uso (``nomes()`` e ``planilha()``);
-quando o script existir, basta criar um RunPanel e um ``build_*_args`` em
-``commands.py``, como nos módulos Ficha/Faltas/Férias.
+A página já expõe os dados prontos para uso (``nomes()`` e ``planilha()``, ambos com os
+valores atuais, inclusive edições feitas direto nas tabelas); quando o script existir, basta
+criar um RunPanel e um ``build_*_args`` em ``commands.py``, como nos demais módulos.
 """
 
 from __future__ import annotations
@@ -11,7 +11,6 @@ from pathlib import Path
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QAbstractItemView,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -21,16 +20,14 @@ from PySide6.QtWidgets import (
 )
 
 from ..config import ModuleSpec
-from ..models import Nome
+from ..models import Nome, editar_nome
 from ..spreadsheet import SheetPreview, SpreadsheetError, read_nomes, read_preview
 from ..table_model import ItemTableModel
 from ..validators import ValidationError, parse_name
 from .base_page import AppContext, ModulePage, column_layout, guarded, scroll_column
-from .dialogs import edit_nome, show_error
 from .widgets import (
     Card,
     DataTable,
-    FeedbackLabel,
     ManagedTable,
     PathSelector,
     make_button,
@@ -39,30 +36,38 @@ from .widgets import (
 )
 
 
+def _editar_celula(linha: tuple, coluna: int, texto: str) -> tuple:
+    return linha[:coluna] + (texto.strip(),) + linha[coluna + 1:]
+
+
 class LicencasPage(ModulePage):
     def __init__(self, spec: ModuleSpec, ctx: AppContext, parent: QWidget | None = None) -> None:
         super().__init__(spec, ctx, parent)
         self.m_nomes = ItemTableModel(["Nome", "Origem"], lambda n: (n.texto, n.origem),
-                                      key=lambda n: n.chave)
+                                      key=lambda n: n.chave, editable_columns=(0,), setter=editar_nome)
         self.m_planilha = ItemTableModel([], lambda row: row)  # recriado a cada planilha
         self._preview: SheetPreview | None = None
         self._build_ui()
 
     # --------------------------------------------------------------- dados
     def nomes(self) -> list[str]:
-        """Nomes informados (manualmente ou da planilha)."""
+        """Nomes informados (manualmente ou da planilha), com as edições."""
         return [n.texto for n in self.m_nomes.items()]
 
     def planilha(self) -> SheetPreview | None:
-        """Conteúdo da última planilha carregada (cabeçalhos + linhas)."""
-        return self._preview
+        """Conteúdo atual da última planilha carregada (cabeçalhos + linhas, com edições)."""
+        if self._preview is None:
+            return None
+        return SheetPreview(self._preview.headers, [list(r) for r in self.m_planilha.items()],
+                            self._preview.sheet, self._preview.truncated)
 
     # ------------------------------------------------------------------ UI
     def _build_ui(self) -> None:
         left = QWidget()
         col = column_layout(left)
 
-        nomes = Card("Nomes", "Adicione nomes manualmente; a lista pode ser editada e filtrada depois.", "plus")
+        nomes = Card("Nomes", "Adicione nomes manualmente; a lista pode ser editada direto na tabela "
+                     "(dois cliques ou F2) e filtrada depois.", "plus")
         self.ed_nome = QLineEdit()
         self.ed_nome.setPlaceholderText("Nome completo do servidor")
         btn = make_button("Adicionar nome", "plus", "primary")
@@ -71,16 +76,15 @@ class LicencasPage(ModulePage):
         row.addWidget(self.ed_nome, 1)
         row.addWidget(btn)
         nomes.add(row)
-        self.fb_nome = FeedbackLabel()
-        nomes.add(self.fb_nome)
-        self.t_nomes = ManagedTable(self.m_nomes, ("nome", "nomes"), edit_nome, "Nenhum nome adicionado.")
+        self.t_nomes = ManagedTable(self.m_nomes, ("nome", "nomes"), "Nenhum nome adicionado.")
+        self.t_nomes.messageRaised.connect(self.show_status)
         nomes.add(self.t_nomes)
         btn.clicked.connect(self._add_nome)
         self.ed_nome.returnPressed.connect(self._add_nome)
         self.ed_nome.textChanged.connect(lambda _t: set_prop(self.ed_nome, "invalid", False))
         col.addWidget(nomes, 1)
 
-        planilha = Card("Planilha Excel", "Os dados são interpretados e exibidos ao lado. "
+        planilha = Card("Planilha Excel", "Os dados são interpretados e exibidos ao lado (editáveis). "
                         "Se houver uma coluna de nomes, eles entram na lista.", "sheet")
         self.sel_planilha = PathSelector(
             self.ctx.settings, "licencas_planilha", "file", "Nenhuma planilha selecionada",
@@ -100,10 +104,10 @@ class LicencasPage(ModulePage):
         right_col.setContentsMargins(8, 0, 0, 0)
         right_col.setSpacing(14)
 
-        dados = Card("Dados da planilha", "Pré-visualização do conteúdo interpretado.", "file")
+        dados = Card("Dados da planilha", "Conteúdo interpretado. Dois cliques numa célula (ou F2) para editar.", "file")
         self.t_planilha = DataTable("Selecione uma planilha para visualizar os dados.")
         self.t_planilha.setModel(self.m_planilha)
-        self.t_planilha.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
+        self.t_planilha.enable_inline_edit()
         dados.add(self.t_planilha, 1)
         right_col.addWidget(dados, 1)
 
@@ -128,7 +132,7 @@ class LicencasPage(ModulePage):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(24, 20, 24, 16)
         layout.setSpacing(16)
-        layout.addWidget(self.make_header())
+        layout.addLayout(self.make_toolbar())
         layout.addWidget(splitter, 1)
 
     # ------------------------------------------------------------------ ações
@@ -136,37 +140,37 @@ class LicencasPage(ModulePage):
     def _add_nome(self) -> None:
         try:
             texto = parse_name(self.ed_nome.text())
-        except ValidationError as exc:
+        except ValidationError:
             set_prop(self.ed_nome, "invalid", True)
-            self.fb_nome.show_message(str(exc), "error")
-            return
+            raise
         if not self.m_nomes.add(Nome(texto, "Manual")):
             set_prop(self.ed_nome, "invalid", True)
-            self.fb_nome.show_message("Este nome já foi adicionado.", "error")
-            return
-        self.fb_nome.show_message(f"'{texto}' adicionado.", "ok")
+            raise ValidationError("Este nome já foi adicionado.")
+        self.show_status("ok", f"'{texto}' adicionado.")
         self.ed_nome.clear()
         self.ed_nome.setFocus()
 
     def _on_planilha(self, path: str) -> None:
         if not path:
             return
+        self.show_status("running", "Carregando planilha…")
         try:
             preview = read_preview(path)
         except SpreadsheetError as exc:
-            show_error(self, "Não foi possível ler a planilha", str(exc))
+            self.show_status("error", f"Não foi possível ler a planilha: {exc}", str(exc))
             self.sel_planilha.set_path("")
             return
         except Exception as exc:  # noqa: BLE001
-            show_error(self, "Erro inesperado", f"Falha ao interpretar a planilha:\n{exc}")
+            self.show_status("error", f"Falha ao interpretar a planilha: {exc}", "Consulte o log.")
             self.sel_planilha.set_path("")
             return
 
         self._preview = preview
         width = len(preview.headers)
-        model = ItemTableModel(preview.headers, lambda row: row)
+        # Linhas idênticas são legítimas na prévia: a chave por objeto evita o filtro de duplicatas.
+        model = ItemTableModel(preview.headers, lambda row: row, key=id,
+                               editable_columns=range(width), setter=_editar_celula)
         model.set_items([tuple(r) for r in preview.rows])
-        # Linhas idênticas são legítimas na prévia: o modelo é recriado sem filtro de duplicatas.
         self.m_planilha = model
         self.t_planilha.setModel(model)
 
@@ -183,3 +187,4 @@ class LicencasPage(ModulePage):
             info += f" {plural(novos, 'nome adicionado', 'nomes adicionados')} à lista."
         self.lbl_planilha.setText(info)
         self.ctx.notify(f"Planilha importada: {Path(path).name}")
+        self.show_status("ok", f"Planilha carregada com sucesso. {info}")

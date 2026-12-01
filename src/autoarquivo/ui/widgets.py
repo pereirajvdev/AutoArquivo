@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from datetime import datetime
 from html import escape
 from pathlib import Path
@@ -20,6 +21,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QPlainTextEdit,
     QPushButton,
+    QSizePolicy,
     QTableView,
     QVBoxLayout,
     QWidget,
@@ -27,10 +29,11 @@ from PySide6.QtWidgets import (
 
 from ..config import ModuleSpec, Settings
 from ..table_model import ItemTableModel
-from .dialogs import confirm, show_warning
+from .dialogs import confirm
 from .icons import icon, pixmap
 
 ICON_SIZE = QSize(18, 18)
+log = logging.getLogger(__name__)
 
 
 def set_prop(widget: QWidget, name: str, value) -> None:
@@ -156,6 +159,42 @@ class FeedbackLabel(QLabel):
         self.hide()
 
 
+# ---------------------------------------------------------------- StatusLabel
+class StatusLabel(QLabel):
+    """Mensagem de status integrada à interface (substitui janelas de aviso/erro/conclusão).
+
+    ``kind``: ``running`` | ``ok`` | ``warn`` | ``error``. O rótulo mostra um resumo de uma
+    linha; o texto completo vai para o tooltip e para o log da aplicação.
+    """
+
+    MAX_CHARS = 220
+    _PREFIX = {"ok": "✔ ", "warn": "⚠ ", "error": "✖ "}
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("statusLabel")
+        self.setWordWrap(True)
+        self.setMinimumHeight(32)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Minimum)
+        set_prop(self, "kind", "idle")
+
+    def show_status(self, kind: str, text: str, detail: str = "") -> None:
+        summary = " ".join(text.split())
+        if len(summary) > self.MAX_CHARS:
+            summary = summary[: self.MAX_CHARS - 1].rstrip() + "…"
+        full = (detail or text).strip()
+        self.setText(self._PREFIX.get(kind, "") + summary)
+        self.setToolTip(full if " ".join(full.split()) != summary else "")
+        set_prop(self, "kind", kind)
+        level = logging.WARNING if kind in ("warn", "error") else logging.INFO
+        log.log(level, "[status:%s] %s", kind, " ".join(full.split()))
+
+    def clear_status(self) -> None:
+        self.setText("")
+        self.setToolTip("")
+        set_prop(self, "kind", "idle")
+
+
 # ---------------------------------------------------------------- PathSelector
 class PathSelector(QWidget):
     """Campo de caminho + botão de busca, com memória do último diretório usado.
@@ -278,6 +317,11 @@ class DataTable(QTableView):
         self.horizontalHeader().setHighlightSections(False)
         self.setMinimumHeight(130)
 
+    def enable_inline_edit(self) -> None:
+        """Edição direta nas células: duplo clique ou F2 (as colunas editáveis vêm do modelo)."""
+        self.setEditTriggers(QAbstractItemView.EditTrigger.DoubleClicked
+                             | QAbstractItemView.EditTrigger.EditKeyPressed)
+
     def paintEvent(self, event) -> None:  # noqa: N802 - API do Qt
         super().paintEvent(event)
         model = self.model()
@@ -293,25 +337,32 @@ class DataTable(QTableView):
 
 
 class ManagedTable(QWidget):
-    """Tabela com Editar / Remover / Limpar, confirmações e atalhos (duplo clique, Delete)."""
+    """Tabela com edição direta nas células, Remover e Limpar (F2/duplo clique, Delete).
+
+    A edição acontece na própria tabela, sem janelas: valores inválidos ou duplicados são
+    recusados pelo modelo e comunicados por ``messageRaised(tipo, texto)``.
+    """
+
+    messageRaised = Signal(str, str)
 
     def __init__(
         self,
         model: ItemTableModel,
         nouns: tuple[str, str],
-        editor: Callable[[QWidget, object], object | None] | None = None,
         empty_text: str = "Nenhum item adicionado.",
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
         self.model = model
         self._nouns = nouns
-        self._editor = editor
+        self._editable = bool(model.editable_columns())
 
         self.table = DataTable(empty_text)
         self.table.setModel(model)
+        if self._editable:
+            self.table.enable_inline_edit()
 
-        self.btn_edit = make_button("Editar", "edit", tooltip="Editar o item selecionado")
+        self.btn_edit = make_button("Editar", "edit", tooltip="Editar a célula selecionada (ou dois cliques / F2)")
         self.btn_remove = make_button("Remover", "trash", "danger", "Remover os itens selecionados (Delete)")
         self.btn_clear = make_button("Limpar tudo", None, "ghost", "Remover todos os itens")
         self.count = QLabel()
@@ -319,7 +370,7 @@ class ManagedTable(QWidget):
 
         bar = QHBoxLayout()
         bar.setSpacing(8)
-        if editor is not None:
+        if self._editable:
             bar.addWidget(self.btn_edit)
         bar.addWidget(self.btn_remove)
         bar.addWidget(self.btn_clear)
@@ -335,9 +386,9 @@ class ManagedTable(QWidget):
         self.btn_edit.clicked.connect(self.edit_selected)
         self.btn_remove.clicked.connect(self.remove_selected)
         self.btn_clear.clicked.connect(self.clear_all)
-        self.table.doubleClicked.connect(lambda _index: self.edit_selected())
         self.table.selectionModel().selectionChanged.connect(lambda *_: self._refresh())
         model.changed.connect(self._refresh)
+        model.editRejected.connect(lambda text: self.messageRaised.emit("error", text))
         delete = QShortcut(QKeySequence(Qt.Key.Key_Delete), self.table)
         delete.setContext(Qt.ShortcutContext.WidgetShortcut)
         delete.activated.connect(self.remove_selected)
@@ -354,16 +405,16 @@ class ManagedTable(QWidget):
         self.count.setText(plural(len(self.model), *self._nouns))
 
     def edit_selected(self) -> None:
+        """Abre o editor na própria célula (coluna atual, se editável; senão a primeira editável)."""
         rows = self._rows()
-        if len(rows) != 1 or self._editor is None:
+        if len(rows) != 1 or not self._editable:
             return
-        row = rows[0]
-        current = self.model.item_at(row)
-        new = self._editor(self, current)
-        if new is None or new == current:
-            return
-        if not self.model.replace(row, new):
-            show_warning(self, "Registro duplicado", "Já existe um item igual a este na lista.")
+        cols = self.model.editable_columns()
+        index = self.table.currentIndex()
+        if not index.isValid() or index.row() != rows[0] or index.column() not in cols:
+            index = self.model.index(rows[0], cols[0])
+        self.table.setCurrentIndex(index)
+        self.table.edit(index)
 
     def remove_selected(self) -> None:
         rows = self._rows()

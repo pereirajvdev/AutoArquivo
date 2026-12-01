@@ -16,6 +16,7 @@ class ItemTableModel(QAbstractTableModel):
     """
 
     changed = Signal()
+    editRejected = Signal(str)  # edição recusada (valor inválido ou duplicado): mensagem pronta
 
     def __init__(
         self,
@@ -23,12 +24,19 @@ class ItemTableModel(QAbstractTableModel):
         extractor: Callable[[Any], Sequence[Any]],
         key: Callable[[Any], Hashable] | None = None,
         parent=None,
+        *,
+        editable_columns: Iterable[int] = (),
+        setter: Callable[[Any, int, str], Any] | None = None,
     ) -> None:
+        """``setter(item, coluna, texto)`` devolve o item atualizado ou lança ``ValueError``
+        (ex.: ``ValidationError``); só as ``editable_columns`` aceitam edição direta."""
         super().__init__(parent)
         self._headers = list(headers)
         self._extract = extractor
         self._key = key or (lambda item: item)
         self._items: list[Any] = []
+        self._setter = setter
+        self._editable = sorted(set(editable_columns)) if setter is not None else []
 
     # --------------------------------------------------------- API do Qt
     def rowCount(self, parent: QModelIndex = QModelIndex()) -> int:  # noqa: B008
@@ -41,7 +49,7 @@ class ItemTableModel(QAbstractTableModel):
         if not index.isValid():
             return None
         value = self._extract(self._items[index.row()])[index.column()]
-        if role == Qt.ItemDataRole.DisplayRole:
+        if role in (Qt.ItemDataRole.DisplayRole, Qt.ItemDataRole.EditRole):
             return str(value)
         if role == Qt.ItemDataRole.TextAlignmentRole:
             align = Qt.AlignmentFlag.AlignCenter if isinstance(value, int) else (
@@ -49,6 +57,33 @@ class ItemTableModel(QAbstractTableModel):
             )
             return int(align.value) if hasattr(align, "value") else int(align)
         return None
+
+    def flags(self, index: QModelIndex):
+        base = super().flags(index)
+        if index.isValid() and index.column() in self._editable:
+            base |= Qt.ItemFlag.ItemIsEditable
+        return base
+
+    def editable_columns(self) -> list[int]:
+        return list(self._editable)
+
+    def setData(self, index: QModelIndex, value, role: int = Qt.ItemDataRole.EditRole) -> bool:  # noqa: N802
+        """Edição direta na célula: valida via ``setter``; em caso de erro o valor antigo é mantido."""
+        if role != Qt.ItemDataRole.EditRole or not index.isValid() or index.column() not in self._editable:
+            return False
+        row = index.row()
+        current = self._items[row]
+        try:
+            new = self._setter(current, index.column(), str(value))
+        except ValueError as exc:
+            self.editRejected.emit(str(exc))
+            return False
+        if new == current:
+            return False
+        if not self.replace(row, new):
+            self.editRejected.emit("Já existe um item igual a este na lista.")
+            return False
+        return True
 
     def headerData(self, section: int, orientation: Qt.Orientation,
                    role: int = Qt.ItemDataRole.DisplayRole):

@@ -6,7 +6,7 @@ import logging
 from pathlib import Path
 from typing import Callable
 
-from PySide6.QtCore import QByteArray, Qt, QTimer
+from PySide6.QtCore import QByteArray, Qt
 from PySide6.QtWidgets import (
     QButtonGroup,
     QFrame,
@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (
 
 from ..config import APP_NAME, APP_VERSION, MODULES, ModuleSpec, Settings
 from .base_page import AppContext, ModulePage
-from .dialogs import confirm, show_error
+from .dialogs import confirm
 from .ferias_page import FeriasPage
 from .icons import icon, pixmap, toggle_icon
 from .licencas_page import LicencasPage
@@ -231,12 +231,11 @@ class MainWindow(QMainWindow):
         self.show_module("ficha")
         if error:
             log.warning("--pasta inválida: %s", " ".join(error.split()))
-            QTimer.singleShot(0, lambda: show_error(
-                self, "Pasta inválida em --pasta", error,
-                "A execução fica bloqueada até que a pasta seja corrigida ou limpa no campo "
-                "'Pasta específica'."))
+            page.show_status("error", f"Pasta inválida em --pasta: {error}",
+                             error + "\nA execução fica bloqueada até corrigir ou limpar o campo da pasta.")
         else:
             self.statusBar().showMessage(f"Pasta recebida em --pasta: {page.sel_pasta.path()}", 8000)
+            page.show_status("ok", f"Pasta recebida em --pasta: {page.sel_pasta.path()}")
 
     def closeEvent(self, event) -> None:  # noqa: N802 - API do Qt
         running = [p for p in self.pages.values() if p.is_running]

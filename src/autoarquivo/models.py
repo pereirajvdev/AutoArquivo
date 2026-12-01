@@ -5,7 +5,16 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Iterable
 
-from .validators import TIPO_MATRICULA, TIPO_NOME, name_key
+from .validators import (
+    TIPO_MATRICULA,
+    TIPO_NOME,
+    ValidationError,
+    name_key,
+    normalize_matricula,
+    parse_identificadores,
+    parse_name,
+    parse_period,
+)
 
 
 @dataclass(frozen=True)
@@ -73,3 +82,35 @@ def combinar_registros(
     for reg in importados:
         _add(reg)
     return resultado
+
+
+# ------------------------------------------------- edição direta nas tabelas
+# Cada função recebe (item atual, coluna, texto digitado) e devolve o item novo
+# ou lança ValidationError (a tabela mantém o valor anterior e exibe a mensagem).
+def editar_matricula(_atual: str, _coluna: int, texto: str) -> str:
+    return normalize_matricula(texto)
+
+
+def editar_periodo(per: Periodo, coluna: int, texto: str) -> Periodo:
+    inicio, fim = parse_period(texto, per.fim) if coluna == 0 else parse_period(per.inicio, texto)
+    return Periodo(inicio, fim)
+
+
+def editar_registro(reg: Registro, coluna: int, texto: str) -> Registro:
+    if coluna == 0:
+        return Registro(normalize_matricula(texto), reg.inicio, reg.fim)
+    inicio, fim = parse_period(texto, reg.fim) if coluna == 1 else parse_period(reg.inicio, texto)
+    return Registro(reg.matricula, inicio, fim)
+
+
+def editar_nome(nome: Nome, _coluna: int, texto: str) -> Nome:
+    return Nome(parse_name(texto), nome.origem, nome.tipo)
+
+
+def editar_identificador(nome: Nome, _coluna: int, texto: str) -> Nome:
+    """Nome OU matrícula (aba Férias); o tipo é recalculado pelo que foi digitado."""
+    entradas = parse_identificadores(texto)
+    if len(entradas) != 1:
+        raise ValidationError("Informe apenas um nome ou uma matrícula por vez.")
+    tipo, valor = entradas[0]
+    return Nome(valor, nome.origem, tipo)

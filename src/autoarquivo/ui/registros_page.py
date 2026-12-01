@@ -1,26 +1,24 @@
 """Página compartilhada por Ficha e Faltas (matrícula + anos).
 
-Os dois módulos usam exatamente a mesma estrutura; só mudam o ``ModuleSpec``
-(título, texto do botão e script de destino) recebido no construtor.
+Os dois módulos usam a mesma estrutura; só mudam o ``ModuleSpec`` (título, texto do botão
+e script de destino).
 
-Quando ``spec.export_excel`` é verdadeiro (Ficha), o AutoFicha recebe
-``--retorno <json temporário>`` e informa em quais pastas de servidores salvou
-fichas. O cabeçalho mostra o estado do fluxo (``FichaState``) e o botão
-"Gerar Excel das Fichas", que só é habilitado com um retorno válido e ao menos
-uma pasta. Ao clicar, o FichaPDFToExcel roda UMA VEZ POR PASTA retornada (nunca
-por varredura), em fila, reutilizando o mesmo painel de execução (log, progresso,
-cancelamento e trava de execução simultânea). A falha de uma pasta não interrompe
-as demais; ao final é exibido um resumo.
+Barra superior: cabeçalho, status (``StatusLabel``) e, na Ficha, o campo "Pasta específica"
+(``--pasta``) junto do botão "Gerar Excel das Fichas". Escolher/digitar uma pasta válida
+libera o botão na hora, usando exatamente essa pasta; sem pasta ou com pasta inválida o
+botão fica bloqueado e o motivo aparece no status.
 
-Na Ficha, os registros são divididos por ano (``routing.py``): 2009 em diante vai
-ao AutoFicha e 2008 e anteriores ao JMSFicha. Os dois scripts compartilham o mesmo
-contrato de argumentos e de retorno e rodam em sequência (JMSFicha primeiro), cada
-um só se houver registros para ele. Se qualquer etapa falhar, a geração NÃO é
-considerada concluída e o botão do Excel permanece bloqueado. Os retornos válidos
-são unidos (sem pastas repetidas) para a etapa do Excel.
+Quando ``spec.export_excel`` é verdadeiro (Ficha), o AutoFicha recebe ``--retorno <json>``
+e informa em quais pastas salvou fichas; ao terminar com sucesso, essas pastas passam a ser
+as usadas pelo botão. O FichaPDFToExcel roda UMA VEZ POR PASTA, em fila, no mesmo painel de
+execução; a falha de uma pasta não interrompe as demais.
 
-``--pasta`` na linha de comando (``apply_pasta_inicial``) preenche "Pasta específica"
-e libera "Gerar Excel das Fichas" para essa pasta, sem executar o AutoFicha.
+Na Ficha, os registros são divididos por ano (``routing.py``): 2009 em diante vai ao
+AutoFicha e 2008 e anteriores ao JMSFicha, em sequência (JMSFicha primeiro). Se qualquer
+etapa falhar, a geração NÃO é concluída e o botão do Excel permanece bloqueado.
+
+As tabelas (matrículas, períodos e registros da planilha) são editáveis direto nas células;
+as operações usam sempre os valores atuais dos modelos.
 """
 
 from __future__ import annotations
@@ -35,6 +33,7 @@ from PySide6.QtGui import QRegularExpressionValidator
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -55,7 +54,14 @@ from ..ficha_result import (
     read_ficha_result,
 )
 from ..launch import Launch, resolve_launch
-from ..models import Periodo, Registro, combinar_registros
+from ..models import (
+    Periodo,
+    Registro,
+    combinar_registros,
+    editar_matricula,
+    editar_periodo,
+    editar_registro,
+)
 from ..routing import ANO_CORTE, dividir_por_ano
 from ..runner import RunResult
 from ..spreadsheet import SpreadsheetError, read_registros
@@ -67,20 +73,11 @@ from ..validators import (
     validate_directory,
 )
 from .base_page import AppContext, ModulePage, column_layout, guarded, scroll_column
-from .dialogs import (
-    confirm,
-    edit_matricula,
-    edit_periodo,
-    edit_registro,
-    show_error,
-    show_info,
-    show_warning,
-)
+from .dialogs import confirm
 from .run_panel import RunPanel
 from .widgets import (
     Card,
     DataTable,
-    FeedbackLabel,
     ManagedTable,
     PathSelector,
     make_button,
@@ -98,6 +95,9 @@ _EXCEL_TASK_NAME = "Gerar Excel das Fichas"
 
 _NOME_ATUAL = "AutoFicha"   # anos >= ANO_CORTE
 _NOME_LEGADO = "JMSFicha"   # anos < ANO_CORTE
+
+_ORIGEM_CAMPO = "campo"      # pastas vêm do campo "Pasta específica"
+_ORIGEM_RETORNO = "retorno"  # pastas vêm do retorno do AutoFicha/JMSFicha
 
 
 def _reg_row(r: Registro) -> tuple:
@@ -117,18 +117,22 @@ class RegistrosPage(ModulePage):
         self._closing = False                  # painel sendo fechado: ignora retornos tardios
         self._state = FichaState.AGUARDANDO
         self._state_detail = ""
-        self._pipeline: deque[FichaStep] | None = None  # etapas pendentes (None = sem geração de fichas em curso)
-        self._step: FichaStep | None = None    # etapa de ficha em execução
+        self._pipeline: deque[FichaStep] | None = None
+        self._step: FichaStep | None = None
         self._steps_total = 0
         self._acc_pastas: list[Path] = []      # pastas retornadas pelas etapas já concluídas
-        self._pastas: list[Path] = []          # pastas validadas do último retorno (ou de --pasta)
-        self._batch: ExcelBatch | None = None  # fila do "Gerar Excel" em andamento
+        self._pastas: list[Path] = []          # pastas usadas pelo botão do Excel
+        self._pastas_origem = ""               # _ORIGEM_CAMPO | _ORIGEM_RETORNO | ""
+        self._batch: ExcelBatch | None = None
         self._excel_launch: Launch | None = None
 
-        # --- dados (cada tabela impede duplicatas pelo seu próprio critério)
-        self.m_matriculas = ItemTableModel(["Matrícula"], lambda m: (m,))
-        self.m_periodos = ItemTableModel(["Ano inicial", "Ano final"], lambda p: (p.inicio, p.fim))
-        self.m_importados = ItemTableModel(_REG_HEADERS, _reg_row, key=lambda r: r.chave)
+        # --- dados (editáveis na própria tabela; cada uma impede duplicatas pelo seu critério)
+        self.m_matriculas = ItemTableModel(["Matrícula"], lambda m: (m,),
+                                           editable_columns=(0,), setter=editar_matricula)
+        self.m_periodos = ItemTableModel(["Ano inicial", "Ano final"], lambda p: (p.inicio, p.fim),
+                                         editable_columns=(0, 1), setter=editar_periodo)
+        self.m_importados = ItemTableModel(_REG_HEADERS, _reg_row, key=lambda r: r.chave,
+                                           editable_columns=(0, 1, 2), setter=editar_registro)
         self.m_consolidado = ItemTableModel(_REG_HEADERS, _reg_row, key=lambda r: r.chave)
 
         self._build_ui()
@@ -138,17 +142,28 @@ class RegistrosPage(ModulePage):
         self.run_panel.startRequested.connect(self._on_start)
         self.run_panel.runningChanged.connect(self._on_running_changed)
         self.run_panel.finished.connect(self._on_run_finished)
+        self.run_panel.statusMessage.connect(self.show_status)
+        if self.btn_excel is not None:
+            # Digitar ou escolher uma pasta atualiza o botão imediatamente (sem confirmação extra).
+            self.sel_pasta.edit.textChanged.connect(lambda _t: self._sync_pasta(report=False))
+            self.sel_pasta.pathChanged.connect(lambda _p: self._sync_pasta(report=True))
         self._refresh_consolidado()
         self._sync_ui()
 
     # ------------------------------------------------------------------ UI
     def _build_ui(self) -> None:
+        self.sel_pasta = PathSelector(
+            self.ctx.settings, f"{self.spec.key}_pasta", "dir",
+            "Nenhuma pasta selecionada" if not self.spec.export_excel
+            else f"Selecione a pasta (--pasta) para liberar '{_EXCEL_TASK_NAME}'",
+            "Selecionar pasta", clearable=True)
+
         self.inputs = QWidget()
         col = column_layout(self.inputs)
-        col.addWidget(self._card_matriculas())
-        col.addWidget(self._card_periodos())
+        col.addWidget(self._card_entrada())
         col.addWidget(self._card_planilha())
-        col.addWidget(self._card_pasta())
+        if not self.spec.export_excel:
+            col.addWidget(self._card_pasta())
         col.addStretch(1)
 
         right = QWidget()
@@ -170,83 +185,94 @@ class RegistrosPage(ModulePage):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(24, 20, 24, 16)
         layout.setSpacing(16)
-        layout.addLayout(self._header_row())
+        layout.addLayout(self._toolbar())
         layout.addWidget(splitter, 1)
 
-    def _header_row(self) -> QHBoxLayout:
-        """Cabeçalho padrão; em Ficha, com o botão de exportação à direita."""
-        row = QHBoxLayout()
-        row.setContentsMargins(0, 0, 0, 0)
-        row.setSpacing(12)
-        row.addWidget(self.make_header(), 1)
+    def _toolbar(self) -> QVBoxLayout:
+        """Barra superior. Na Ficha: estado + botão do Excel e o campo da pasta (--pasta)."""
+        actions: list[QWidget] = []
+        extra: list[QHBoxLayout] = []
         if self.spec.export_excel:
             self.lbl_estado = QLabel()
-            self.lbl_estado.setObjectName("chip")  # reaproveita o estilo do chip do painel de execução
-            row.addWidget(self.lbl_estado, 0, Qt.AlignmentFlag.AlignVCenter)
+            self.lbl_estado.setObjectName("chip")
             self.btn_excel = make_button(_EXCEL_TASK_NAME, "sheet")
-            self.btn_excel.setEnabled(False)  # habilitado só com retorno válido do AutoFicha
+            self.btn_excel.setEnabled(False)  # habilitado só com uma pasta válida
             self.btn_excel.clicked.connect(self._on_excel)
-            row.addWidget(self.btn_excel, 0, Qt.AlignmentFlag.AlignVCenter)
-        return row
+            actions = [self.lbl_estado, self.btn_excel]
 
-    def _card_matriculas(self) -> Card:
-        card = Card("Matrículas", "Opcional. Aceita 1234 ou 1.234; várias de uma vez separadas por vírgula.",
-                    "plus")
-        self.ed_matricula = QLineEdit()
-        self.ed_matricula.setPlaceholderText("Ex.: 1234 ou 1.234")
-        btn = make_button("Adicionar", "plus", "primary")
-        row = QHBoxLayout()
-        row.setSpacing(8)
-        row.addWidget(self.ed_matricula, 1)
-        row.addWidget(btn)
-        card.add(row)
-        self.fb_matricula = FeedbackLabel()
-        card.add(self.fb_matricula)
-        self.t_matriculas = ManagedTable(
-            self.m_matriculas, ("matrícula", "matrículas"), edit_matricula,
-            "Nenhuma matrícula adicionada.")
-        card.add(self.t_matriculas)
+            row = QHBoxLayout()
+            row.setContentsMargins(0, 0, 0, 0)
+            row.setSpacing(10)
+            label = QLabel("PASTA ESPECÍFICA")
+            label.setObjectName("sectionLabel")
+            label.setToolTip("Enviada ao script em --pasta. O botão do Excel usa exatamente esta pasta.")
+            row.addWidget(label)
+            row.addWidget(self.sel_pasta, 1)
+            extra.append(row)
+        return self.make_toolbar(actions, extra)
 
-        btn.clicked.connect(self._add_matriculas)
-        self.ed_matricula.returnPressed.connect(self._add_matriculas)
-        self.ed_matricula.textChanged.connect(lambda _t: set_prop(self.ed_matricula, "invalid", False))
-        return card
+    @staticmethod
+    def _section_label(text: str) -> QLabel:
+        label = QLabel(text)
+        label.setObjectName("sectionLabel")
+        return label
 
-    def _card_periodos(self) -> Card:
-        card = Card("Anos", "Opcional. Informe um único ano (deixe o final em branco) ou um intervalo.",
-                    "calendar")
+    def _card_entrada(self) -> Card:
+        card = Card("Matrícula e período",
+                    "Opcional. Matrícula aceita 1234 ou 1.234 (várias separadas por vírgula). "
+                    "Ano final em branco = ano único. Os registros enviados são matrículas × períodos. "
+                    "Dê dois cliques numa célula (ou F2) para editar.", "plus")
         digits = QRegularExpressionValidator(QRegularExpression(r"\d{0,4}"))
+        self.ed_matricula = QLineEdit()
+        self.ed_matricula.setPlaceholderText("1234 ou 1.234")
         self.ed_inicio = QLineEdit()
-        self.ed_inicio.setPlaceholderText("Ano inicial")
+        self.ed_inicio.setPlaceholderText("2019")
         self.ed_fim = QLineEdit()
-        self.ed_fim.setPlaceholderText("Ano final (opcional)")
+        self.ed_fim.setPlaceholderText("opcional")
         for edit in (self.ed_inicio, self.ed_fim):
             edit.setValidator(digits)
             edit.setMaxLength(4)
+
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(8)
+        grid.setVerticalSpacing(4)
+        campos = (("Matrícula", self.ed_matricula, 3), ("Ano inicial", self.ed_inicio, 2),
+                  ("Ano final", self.ed_fim, 2))
+        for col, (texto, edit, peso) in enumerate(campos):
+            rotulo = QLabel(texto)
+            rotulo.setObjectName("muted")
+            grid.addWidget(rotulo, 0, col)
+            grid.addWidget(edit, 1, col)
+            grid.setColumnStretch(col, peso)
+        card.add(grid)
+
         btn = make_button("Adicionar", "plus", "primary")
         row = QHBoxLayout()
-        row.setSpacing(8)
-        row.addWidget(self.ed_inicio, 1)
-        row.addWidget(QLabel("até"))
-        row.addWidget(self.ed_fim, 1)
+        row.addStretch(1)
         row.addWidget(btn)
         card.add(row)
-        self.fb_periodo = FeedbackLabel()
-        card.add(self.fb_periodo)
+
+        self.t_matriculas = ManagedTable(
+            self.m_matriculas, ("matrícula", "matrículas"), "Nenhuma matrícula adicionada.")
         self.t_periodos = ManagedTable(
-            self.m_periodos, ("período", "períodos"), edit_periodo, "Nenhum período adicionado.")
+            self.m_periodos, ("período", "períodos"), "Nenhum período adicionado.")
+        for tabela in (self.t_matriculas, self.t_periodos):
+            tabela.messageRaised.connect(self.show_status)
+        card.add(self._section_label("MATRÍCULAS ADICIONADAS"))
+        card.add(self.t_matriculas)
+        card.add(self._section_label("PERÍODOS ADICIONADOS"))
         card.add(self.t_periodos)
 
-        btn.clicked.connect(self._add_periodo)
-        self.ed_inicio.returnPressed.connect(self._add_periodo)
-        self.ed_fim.returnPressed.connect(self._add_periodo)
-        for edit in (self.ed_inicio, self.ed_fim):
+        btn.clicked.connect(self._add_entrada)
+        for edit in (self.ed_matricula, self.ed_inicio, self.ed_fim):
+            edit.returnPressed.connect(self._add_entrada)
             edit.textChanged.connect(lambda _t, e=edit: set_prop(e, "invalid", False))
         return card
 
     def _card_planilha(self) -> Card:
         card = Card("Planilha Excel",
-                    "Colunas reconhecidas automaticamente: Matrícula, Ano inicial e Ano final.",
+                    "Colunas lidas: Matrícula, Data inicial e Data final. Os registros carregados "
+                    "podem ser editados direto na tabela (dois cliques ou F2).",
                     "sheet")
         self.sel_planilha = PathSelector(
             self.ctx.settings, f"{self.spec.key}_planilha", "file",
@@ -259,17 +285,14 @@ class RegistrosPage(ModulePage):
         self.lbl_planilha.setWordWrap(True)
         card.add(self.lbl_planilha)
         self.t_importados = ManagedTable(
-            self.m_importados, ("registro", "registros"), edit_registro,
-            "Os registros da planilha aparecerão aqui.")
+            self.m_importados, ("registro", "registros"), "Os registros da planilha aparecerão aqui.")
+        self.t_importados.messageRaised.connect(self.show_status)
         card.add(self.t_importados)
         self.sel_planilha.pathChanged.connect(self._on_planilha)
         return card
 
     def _card_pasta(self) -> Card:
         card = Card("Pasta específica", "Opcional. Enviada ao script no argumento --pasta.", "folder")
-        self.sel_pasta = PathSelector(
-            self.ctx.settings, f"{self.spec.key}_pasta", "dir", "Nenhuma pasta selecionada",
-            "Selecionar pasta", clearable=True)
         card.add(self.sel_pasta)
         return card
 
@@ -289,58 +312,73 @@ class RegistrosPage(ModulePage):
 
     # ------------------------------------------------------- entrada manual
     @guarded
-    def _add_matriculas(self) -> None:
-        try:
-            valores = parse_matriculas(self.ed_matricula.text())
-        except ValidationError as exc:
+    def _add_entrada(self) -> None:
+        """Adiciona matrícula(s) e/ou período dos três campos (tudo é validado antes de adicionar)."""
+        for edit in (self.ed_matricula, self.ed_inicio, self.ed_fim):
+            set_prop(edit, "invalid", False)
+        texto_mat = self.ed_matricula.text().strip()
+        ini, fim = self.ed_inicio.text().strip(), self.ed_fim.text().strip()
+        if not (texto_mat or ini or fim):
             set_prop(self.ed_matricula, "invalid", True)
-            self.fb_matricula.show_message(str(exc), "error")
-            return
-        novos, repetidos = self.m_matriculas.add_many(valores)
-        if novos == 0:
-            set_prop(self.ed_matricula, "invalid", True)
-            self.fb_matricula.show_message(
-                "Matrícula já adicionada." if len(valores) == 1 else "Todas as matrículas já foram adicionadas.",
-                "error")
-            return
-        msg = f"{plural(novos, 'matrícula adicionada', 'matrículas adicionadas')}."
-        if repetidos:
-            msg += f" {repetidos} já existente(s) ignorada(s)."
-        self.fb_matricula.show_message(msg, "ok")
-        self.ed_matricula.clear()
-        self.ed_matricula.setFocus()
+            raise ValidationError("Informe uma matrícula e/ou um período (ano inicial e final).")
 
-    @guarded
-    def _add_periodo(self) -> None:
-        try:
-            inicio, fim = parse_period(self.ed_inicio.text(), self.ed_fim.text())
-        except ValidationError as exc:
-            target = self.ed_inicio if not self.ed_inicio.text().strip() else self.ed_fim
-            set_prop(target, "invalid", True)
-            self.fb_periodo.show_message(str(exc), "error")
-            return
-        if not self.m_periodos.add(Periodo(inicio, fim)):
-            self.fb_periodo.show_message("Este período já foi adicionado.", "error")
-            return
-        rotulo = str(inicio) if inicio == fim else f"{inicio} a {fim}"
-        self.fb_periodo.show_message(f"Período {rotulo} adicionado.", "ok")
-        self.ed_inicio.clear()
-        self.ed_fim.clear()
-        self.ed_inicio.setFocus()
+        matriculas: list[str] = []
+        periodo: Periodo | None = None
+        if texto_mat:
+            try:
+                matriculas = parse_matriculas(texto_mat)
+            except ValidationError:
+                set_prop(self.ed_matricula, "invalid", True)
+                raise
+        if ini or fim:
+            try:
+                periodo = Periodo(*parse_period(ini, fim))
+            except ValidationError:
+                set_prop(self.ed_inicio if not ini else self.ed_fim, "invalid", True)
+                raise
+
+        partes: list[str] = []
+        adicionou = False
+        if matriculas:
+            novos, repetidos = self.m_matriculas.add_many(matriculas)
+            if novos:
+                adicionou = True
+                partes.append(f"{plural(novos, 'matrícula adicionada', 'matrículas adicionadas')}.")
+            if repetidos:
+                partes.append(f"{repetidos} matrícula(s) já existente(s) ignorada(s).")
+        if periodo is not None:
+            rotulo = str(periodo.inicio) if periodo.inicio == periodo.fim else f"{periodo.inicio} a {periodo.fim}"
+            if self.m_periodos.add(periodo):
+                adicionou = True
+                partes.append(f"Período {rotulo} adicionado.")
+            else:
+                partes.append(f"Período {rotulo} já adicionado.")
+
+        if not adicionou:
+            for edit in (self.ed_matricula, self.ed_inicio, self.ed_fim):
+                if edit.text().strip():
+                    set_prop(edit, "invalid", True)
+            raise ValidationError("Nada foi adicionado. " + " ".join(partes))
+        self.show_status("ok", " ".join(partes))
+        for edit in (self.ed_matricula, self.ed_inicio, self.ed_fim):
+            edit.clear()
+        self.ed_matricula.setFocus()
 
     # --------------------------------------------------------------- planilha
     def _on_planilha(self, path: str) -> None:
         if not path:
             return
         previous = self._planilha_atual
+        self.show_status("running", "Carregando planilha…")
         try:
             result = read_registros(path)
         except SpreadsheetError as exc:
-            show_error(self, "Não foi possível ler a planilha", str(exc))
+            self.show_status("error", f"Não foi possível ler a planilha: {exc}", str(exc))
             self.sel_planilha.set_path(previous)
             return
         except Exception as exc:  # noqa: BLE001
-            show_error(self, "Erro inesperado", f"Falha ao interpretar a planilha:\n{exc}")
+            log.exception("Falha ao interpretar a planilha %s", path)
+            self.show_status("error", f"Falha ao interpretar a planilha: {exc}", "Consulte o log para os detalhes.")
             self.sel_planilha.set_path(previous)
             return
 
@@ -350,6 +388,7 @@ class RegistrosPage(ModulePage):
                 "Deseja substituí-los pelos da nova planilha? Edições feitas serão perdidas.",
                 "Substituir"):
             self.sel_planilha.set_path(previous)
+            self.show_status("warn", "Importação cancelada: os registros atuais (e suas edições) foram mantidos.")
             return
 
         self._planilha_atual = path
@@ -360,13 +399,19 @@ class RegistrosPage(ModulePage):
         self.lbl_planilha.setText(info)
         self.ctx.notify(f"Planilha importada: {Path(path).name}")
         if result.avisos:
-            show_warning(
-                self, "Algumas linhas foram ignoradas",
-                f"{plural(len(result.avisos), 'linha foi ignorada', 'linhas foram ignoradas')} por conter dados inválidos.",
-                "\n".join(result.avisos))
+            for aviso in result.avisos:
+                self.run_panel.log.append("info", f"Aviso: {aviso}")
+            self.show_status(
+                "warn",
+                f"Planilha carregada com sucesso. {info} "
+                f"{plural(len(result.avisos), 'linha foi ignorada', 'linhas foram ignoradas')} "
+                "por dados inválidos (detalhes no log).", "\n".join(result.avisos))
+        else:
+            self.show_status("ok", f"Planilha carregada com sucesso. {info}")
 
     # ------------------------------------------------------------ consolidação
     def consolidado(self) -> list[Registro]:
+        """Valores ATUAIS dos modelos (inclui edições feitas na tabela)."""
         return combinar_registros(
             self.m_matriculas.items(), self.m_periodos.items(), self.m_importados.items())
 
@@ -382,6 +427,9 @@ class RegistrosPage(ModulePage):
             self.lbl_consolidado.setText("")
 
     # ----------------------------------------------------------------- ciclo de vida
+    def _locked(self) -> bool:
+        return self._busy or self._batch is not None or self._pipeline is not None
+
     @property
     def is_running(self) -> bool:
         # Também vale entre duas pastas da fila, quando nenhum processo está ativo.
@@ -396,10 +444,59 @@ class RegistrosPage(ModulePage):
             self._step = None
         super().shutdown()
 
+    # ------------------------------------------------- pasta específica (--pasta)
+    def _sync_pasta(self, report: bool = True) -> str:
+        """Sincroniza o botão do Excel com o campo da pasta. Devolve ``""`` ou a mensagem de erro.
+
+        Campo preenchido é a fonte da verdade: pasta válida libera o botão com exatamente essa
+        pasta; inválida bloqueia. Campo vazio só descarta o que veio do próprio campo (o retorno
+        de uma execução do AutoFicha continua valendo).
+        """
+        if self.btn_excel is None or self._locked():
+            return ""
+        texto = self.sel_pasta.path()
+        if not texto:
+            if self._pastas_origem == _ORIGEM_CAMPO:
+                self._pastas, self._pastas_origem = [], ""
+                self._set_state(FichaState.AGUARDANDO)
+            return ""
+        try:
+            pasta = validate_directory(texto, "Pasta específica").resolve()
+        except ValidationError as exc:
+            self._pastas, self._pastas_origem = [], ""
+            self._set_state(FichaState.AGUARDANDO)
+            if report:
+                self.show_status("error", f"{exc} '{_EXCEL_TASK_NAME}' bloqueado.", str(exc))
+            return str(exc)
+        self._pastas, self._pastas_origem = [pasta], _ORIGEM_CAMPO
+        self._set_state(FichaState.PRONTO, f"Pasta selecionada:\n{pasta}")
+        if report:
+            self.show_status("ok", f"Pasta válida: {pasta}. '{_EXCEL_TASK_NAME}' liberado.")
+        return ""
+
+    def apply_pasta_inicial(self, raw: str) -> str:
+        """Aplica ``--pasta`` na inicialização: preenche o campo e libera o Excel (sem executar o AutoFicha).
+
+        Devolve ``""`` se deu certo ou a mensagem de erro (o campo fica preenchido e destacado e o
+        botão bloqueado). Só a Ficha tem a etapa do Excel.
+        """
+        if self.btn_excel is None:
+            return ""
+        texto = str(raw).strip()
+        if not texto:
+            return "O valor de --pasta está vazio."
+        self.sel_pasta.set_path(texto)
+        erro = self._sync_pasta(report=False)
+        if erro:
+            return erro
+        self.run_panel.log.append(
+            "info", f"Pasta recebida em --pasta: {self._pastas[0]}. '{_EXCEL_TASK_NAME}' liberado para esta pasta.")
+        return ""
+
     # ----------------------------------------------------------------- execução
     @guarded
     def _on_start(self) -> None:
-        if self._batch is not None or self._pipeline is not None:
+        if self._locked():
             raise ValidationError("Há uma execução em andamento neste módulo. Aguarde o término.")
         servidores = validate_directory(self.ctx.get_servidores(), "Diretório padrão (Servidores)")
         registros = self.consolidado()
@@ -420,9 +517,8 @@ class RegistrosPage(ModulePage):
 
         # Ficha: valida todos os scripts necessários ANTES de iniciar qualquer um.
         steps = self._planejar_fichas(registros, servidores, pasta)
-        # Nova execução descarta o resultado anterior e bloqueia o botão até
-        # que um novo retorno válido seja recebido.
-        self._pastas = []
+        # Nova execução descarta o resultado anterior e bloqueia o botão até um novo retorno válido.
+        self._pastas, self._pastas_origem = [], ""
         self._acc_pastas = []
         self._steps_total = len(steps)
         self._pipeline = deque(steps)
@@ -490,15 +586,17 @@ class RegistrosPage(ModulePage):
         self.run_panel.log.append(
             "info", f"[{posicao}/{self._steps_total}] {step.nome}: {len(step.registros)} registro(s) "
                     f"({self._resumo_anos(step.registros)}).")
-        # quiet: o diálogo final depende do conteúdo do retorno, então é exibido por esta página.
+        # quiet: o resultado final depende do conteúdo do retorno, então é publicado por esta página.
         self.run_panel.execute(step.launch, args, task=step.nome, quiet=True)
 
         if self._step is step and not self.run_panel.is_running:
-            # O processo não iniciou e nenhum "finished" foi emitido (o RunPanel já avisou o erro).
+            # O processo não iniciou e nenhum "finished" foi emitido (o RunPanel já informou o erro).
             discard(step.retorno)
             step.retorno = None
             self._task = ""
-            self._finish_ficha(FichaState.ERRO, f"Não foi possível iniciar o {step.nome}.", dialogs=False)
+            self._finish_ficha(FichaState.ERRO, f"Não foi possível iniciar o {step.nome}.", notify=False)
+        elif self.run_panel.is_running:
+            self.show_status("running", f"Etapa {posicao}/{self._steps_total}: {step.nome} em execução…")
 
     @staticmethod
     def _resumo_anos(registros: list[Registro], limite: int = 8) -> str:
@@ -536,8 +634,8 @@ class RegistrosPage(ModulePage):
         if state is FichaState.ERRO:
             # Falhou ou foi cancelada: as etapas seguintes não rodam e nada fica "concluído".
             if self._acc_pastas:
-                detail += (f"\nEtapas anteriores já salvaram fichas, mas o processamento NÃO foi concluído "
-                           f"e o Excel não será liberado.")
+                detail += ("\nEtapas anteriores já salvaram fichas, mas o processamento NÃO foi concluído "
+                           "e o Excel não será liberado.")
             self._finish_ficha(state, f"{nome}: {detail}", cancelled=result.status == "cancelled")
             return
 
@@ -556,13 +654,14 @@ class RegistrosPage(ModulePage):
             self._finish_ficha(FichaState.SEM_FICHAS, "Nenhum script salvou fichas.")
 
     def _finish_ficha(self, state: FichaState, detail: str, cancelled: bool = False,
-                      dialogs: bool = True) -> None:
-        """Encerra a geração das fichas: consolida as pastas, atualiza o estado e avisa o usuário."""
+                      notify: bool = True) -> None:
+        """Encerra a geração das fichas: consolida as pastas, atualiza o estado e informa no status."""
         self._pipeline = None
         self._step = None
         pastas = list(self._acc_pastas) if state is FichaState.PRONTO else []
         self._acc_pastas = []
         self._pastas = pastas
+        self._pastas_origem = _ORIGEM_RETORNO if pastas else ""
         self._set_state(state, detail)
         log_ = self.run_panel.log.append
         if state is FichaState.PRONTO:
@@ -571,20 +670,19 @@ class RegistrosPage(ModulePage):
         elif detail:
             log_("err" if state is FichaState.ERRO else "info", detail)
 
-        if not dialogs:
+        if not notify:
             return
         QApplication.alert(self.window())
         if state is FichaState.PRONTO:
-            show_info(self, "Automação concluída",
-                      f"{plural(len(pastas), 'pasta recebeu', 'pastas receberam')} fichas.\n"
-                      f"Use '{_EXCEL_TASK_NAME}' para gerar o Excel dessas pastas.")
+            self.show_status(
+                "ok", f"Processamento concluído: {plural(len(pastas), 'pasta recebeu', 'pastas receberam')} "
+                      f"fichas. Use '{_EXCEL_TASK_NAME}' para gerar o Excel.")
         elif state is FichaState.SEM_FICHAS:
-            show_warning(self, "Nenhuma ficha gerada", detail)
+            self.show_status("warn", f"Nenhuma ficha gerada. {detail}", detail)
         elif cancelled:
-            show_warning(self, "Execução cancelada", detail)
+            self.show_status("warn", detail or "Execução cancelada.", detail)
         else:
-            show_error(self, "Falha na automação", detail,
-                       "Consulte a área de log para ver as mensagens do script (stderr).")
+            self.show_status("error", f"Falha na automação: {detail} Veja o log (stderr).", detail)
 
     def _avaliar_ficha(self, result: RunResult, retorno: Path | None,
                        nome: str = _NOME_ATUAL) -> tuple[FichaState, str, list[Path]]:
@@ -621,11 +719,15 @@ class RegistrosPage(ModulePage):
     # --------------------------------------------- etapa 2: Gerar Excel das Fichas
     @guarded
     def _on_excel(self) -> None:
-        if self._busy or self._batch is not None or self._pipeline is not None:
+        if self._locked():
             return  # nunca duas execuções simultâneas neste módulo
+        if self._pastas_origem == _ORIGEM_CAMPO:
+            erro = self._sync_pasta(report=False)  # a pasta pode ter sido removida desde a seleção
+            if erro:
+                raise ValidationError(erro)
         if self._state not in EXCEL_ENABLED_STATES or not self._pastas:
-            raise ValidationError("Execute o AutoFicha com sucesso (ao menos uma ficha salva) "
-                                  "antes de gerar o Excel das fichas.")
+            raise ValidationError("Selecione uma pasta válida ou execute o AutoFicha com sucesso "
+                                  "(ao menos uma ficha salva) antes de gerar o Excel das fichas.")
         self._excel_launch = resolve_launch(self.ctx.settings, FICHA_EXCEL_KEY)
         self._batch = ExcelBatch(list(self._pastas))
         self._set_state(FichaState.GERANDO)
@@ -669,6 +771,7 @@ class RegistrosPage(ModulePage):
             if batch.current is None:
                 return  # um "finished" síncrono já tratou e agendou a próxima
             if self.run_panel.is_running:
+                self.show_status("running", f"{prefix} Gerando Excel: {pasta}…")
                 return  # segue; o "finished" chamará _on_excel_item_finished
             self._task = ""
             batch.finish_current(False, "Não foi possível iniciar a automação.")
@@ -702,37 +805,23 @@ class RegistrosPage(ModulePage):
         self._set_state(state, summary)
         self.run_panel.log.append("ok" if state is FichaState.CONCLUIDO else "err",
                                   "Resumo — " + summary.replace("\n", " | "))
-        QApplication.alert(self.window())
         details = batch.failure_details()
+        if details:
+            self.run_panel.log.append("err", details)
+        QApplication.alert(self.window())
+        full = summary + (("\n" + details) if details else "")
+        ok, falhas, total = len(batch.sucessos), len(batch.falhas), batch.total
         if state is FichaState.CONCLUIDO:
-            show_info(self, "Excel das fichas concluído", summary)
+            self.show_status("ok", f"Excel das fichas gerado com sucesso ({plural(ok, 'pasta', 'pastas')}).", full)
         elif state is FichaState.PARCIAL:
-            show_warning(self, "Concluído parcialmente", summary, details)
+            self.show_status(
+                "warn", f"Concluído parcialmente: {ok} de {total} pasta(s) com sucesso; "
+                        f"{falhas} falha(s). Veja o log.", full)
         else:
-            show_error(self, "Falha ao gerar o Excel das fichas", summary, details)
-
-    # ------------------------------------------------------- --pasta (inicialização)
-    def apply_pasta_inicial(self, raw: str) -> str:
-        """Aplica a pasta recebida por ``--pasta``: preenche "Pasta específica" e libera o Excel.
-
-        Devolve ``""`` se deu certo ou a mensagem de erro. Com pasta inválida o campo é
-        preenchido mesmo assim (fica destacado em vermelho e ``_on_start`` recusa executar)
-        e o botão do Excel continua bloqueado. Só a Ficha tem a etapa do Excel.
-        """
-        if self.btn_excel is None:
-            return ""
-        try:
-            pasta = validate_directory(raw, "Diretório informado em --pasta")
-        except ValidationError as exc:
-            self.sel_pasta.set_path(str(raw).strip())
-            return str(exc)
-        pasta = pasta.resolve()
-        self.sel_pasta.set_path(str(pasta))
-        self._pastas = [pasta]
-        self._set_state(FichaState.PRONTO, f"Pasta informada em --pasta:\n{pasta}")
-        self.run_panel.log.append(
-            "info", f"Pasta recebida em --pasta: {pasta}. '{_EXCEL_TASK_NAME}' liberado para esta pasta.")
-        return ""
+            extra = f" {forced_error}" if forced_error else ""
+            self.show_status(
+                "error", f"Falha ao gerar o Excel das fichas: {falhas} falha(s) em {total} pasta(s).{extra} "
+                         "Veja o log.", full)
 
     # ---------------------------------------------------------------- estado/UI
     def _set_state(self, state: FichaState, detail: str = "") -> None:
@@ -742,8 +831,9 @@ class RegistrosPage(ModulePage):
 
     def _sync_ui(self) -> None:
         """Reflete estado + execução na interface (campos, chip e botão do Excel)."""
-        locked = self._busy or self._batch is not None or self._pipeline is not None
+        locked = self._locked()
         self.inputs.setEnabled(not locked)
+        self.sel_pasta.setEnabled(not locked)
         if self.btn_excel is None or self.lbl_estado is None:
             return
         self.lbl_estado.setText(self._state.label)
@@ -753,8 +843,7 @@ class RegistrosPage(ModulePage):
         if locked:
             tip = "Aguarde o término da execução em andamento."
         elif self._pastas and self._state in EXCEL_ENABLED_STATES:
-            tip = (f"Gera o Excel em {plural(len(self._pastas), 'pasta retornada', 'pastas retornadas')} "
-                   "pelo AutoFicha.")
+            tip = f"Gera o Excel em {plural(len(self._pastas), 'pasta', 'pastas')}."
         else:
-            tip = "Disponível após o AutoFicha salvar ao menos uma ficha."
+            tip = "Selecione uma pasta válida ou execute o AutoFicha com ao menos uma ficha salva."
         self.btn_excel.setToolTip(tip)
