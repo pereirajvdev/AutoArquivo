@@ -54,7 +54,7 @@ class ScriptRunner(QObject):
         return self._process is not None and self._process.state() != QProcess.ProcessState.NotRunning
 
     # ------------------------------------------------------------------ controle
-    def start(self, python: str, script: Path, args: list[str]) -> None:
+    def start(self, python: str, script: Path, args: list[str], cwd: Path | None = None) -> None:
         if self.is_running:
             raise RuntimeError("Já existe uma execução em andamento neste módulo.")
         self._cancelled = False
@@ -65,7 +65,7 @@ class ScriptRunner(QObject):
         self._process = process
         process.setProgram(python)
         process.setArguments([str(script), *args])
-        process.setWorkingDirectory(str(script.parent))
+        process.setWorkingDirectory(str(cwd if cwd is not None else script.parent))
 
         env = QProcessEnvironment.systemEnvironment()
         env.insert("PYTHONUNBUFFERED", "1")      # log em tempo real

@@ -34,6 +34,30 @@ WORKSPACE_ROOT = PROJECT_ROOT.parent
 SCRIPT_RELATIVE_PATH = Path("src") / "main.py"
 
 
+FICHA_EXCEL_KEY = "ficha_excel"
+
+
+@dataclass(frozen=True)
+class FichaFlow:
+    """Parâmetros do fluxo "gerar arquivos -> converter pastas em Excel" (Ficha e Faltas).
+
+    Os valores padrão reproduzem exatamente o comportamento da Ficha.
+    """
+
+    producer: str = "AutoFicha"                  # nome do script que gera as pastas
+    excel_task: str = "Gerar Excel das Fichas"   # texto do botão e nome da etapa
+    excel_noun: str = "Excel das fichas"
+    excel_key: str = FICHA_EXCEL_KEY             # chave do conversor em EXTRA_SCRIPTS
+    summary_title: str = ""                      # se preenchido, usa o resumo "Total/Sucessos/Falhas"
+    needs_servidores: bool = False               # o script do módulo recebe --servidores
+    excel_cwd_root: bool = False                 # conversor roda na raiz do projeto (pasta acima de src)
+    lenient_return: bool = False                 # retorno sem status/sucesso; descarta pastas inválidas
+    pasta_libera_excel: bool = True              # "Pasta específica" válida já libera o botão do Excel
+    item_pl: str = "fichas"
+    sem_pastas: str = "Nenhum script salvou fichas."
+    sem_status: str = "Nenhuma ficha gerada."
+
+
 @dataclass(frozen=True)
 class ModuleSpec:
     """Descrição declarativa de um módulo do painel."""
@@ -46,11 +70,27 @@ class ModuleSpec:
     script_folder: str | None = None  # pasta irmã que contém src/main.py
     export_excel: bool = False  # exibe "Gerar Excel das Fichas" após o sucesso do módulo
     legacy_script_key: str | None = None  # script auxiliar dos anos anteriores a ANO_CORTE (ver routing.py)
+    flow: FichaFlow = FichaFlow()  # só usado quando export_excel=True
 
 
 # Chaves dos scripts auxiliares (ver EXTRA_SCRIPTS).
-FICHA_EXCEL_KEY = "ficha_excel"
 JMS_FICHA_KEY = "jms_ficha"
+FALTAS_EXCEL_KEY = "faltas_excel"
+
+FALTAS_FLOW = FichaFlow(
+    producer="AutoFaltas",
+    excel_task="Gerar Excel",
+    excel_noun="Excel das faltas",
+    excel_key=FALTAS_EXCEL_KEY,
+    summary_title="Conversão de faltas concluída.",
+    needs_servidores=False,
+    excel_cwd_root=True,
+    lenient_return=True,
+    pasta_libera_excel=False,
+    item_pl="faltas",
+    sem_pastas="O AutoFaltas não retornou pastas; não há pastas para converter.",
+    sem_status="Nenhuma pasta para converter.",
+)
 
 # Para incluir um novo módulo: adicione um ModuleSpec aqui e registre a
 # página correspondente em ``ui/main_window.py`` (PAGE_FACTORIES).
@@ -58,7 +98,7 @@ MODULES: tuple[ModuleSpec, ...] = (
     ModuleSpec("ficha", "Ficha", "Geração de fichas financeiras", "file",
                "Gerar fichas", "AutoFicha", export_excel=True, legacy_script_key=JMS_FICHA_KEY),
     ModuleSpec("faltas", "Faltas", "Levantamento de faltas por servidor", "calendar-x",
-               "Processar faltas", "AutoFaltas"),
+               "Processar faltas", "AutoFaltas", export_excel=True, flow=FALTAS_FLOW),
     ModuleSpec("licencas", "Licenças", "Automação de licenças", "clipboard",
                "Executar", None),
     ModuleSpec("ferias", "Férias", "Geração dos dados de férias", "sun",
@@ -71,6 +111,7 @@ MODULES_BY_KEY = {m.key: m for m in MODULES}
 EXTRA_SCRIPTS: dict[str, tuple[str, str]] = {
     FICHA_EXCEL_KEY: ("FichaPDFToExcel", "Ficha → Excel"),
     JMS_FICHA_KEY: ("JMSFicha", "JMSFicha (2008 e anteriores)"),
+    FALTAS_EXCEL_KEY: ("FaltasPDFToExcel", "Faltas → Excel"),
 }
 # Caminho do script dentro da pasta irmã, quando difere de ``src/main.py``.
 EXTRA_SCRIPT_RELATIVE: dict[str, Path] = {

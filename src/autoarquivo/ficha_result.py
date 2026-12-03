@@ -72,23 +72,26 @@ def _as_int(value: Any, default: int = 0) -> int:
     return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else default
 
 
-def read_ficha_result(path: Path) -> FichaResult:
-    """Lê e valida o JSON. Qualquer problema vira :class:`FichaResultError`."""
+def read_ficha_result(path: Path, nome: str = "AutoFicha", exigir_status: bool = True) -> FichaResult:
+    """Lê e valida o JSON. Qualquer problema vira :class:`FichaResultError`.
+
+    ``exigir_status=False`` aceita retornos só com ``pastas_processadas`` (status derivado das pastas).
+    """
     try:
         text = path.read_text(encoding="utf-8-sig")  # tolera BOM
     except FileNotFoundError as exc:
-        raise FichaResultError(f"O AutoFicha não gerou o arquivo de retorno:\n{path}") from exc
+        raise FichaResultError(f"O {nome} não gerou o arquivo de retorno:\n{path}") from exc
     except OSError as exc:
-        raise FichaResultError(f"Não foi possível ler o retorno do AutoFicha:\n{path}\n{exc}") from exc
+        raise FichaResultError(f"Não foi possível ler o retorno do {nome}:\n{path}\n{exc}") from exc
 
     if not text.strip():
-        raise FichaResultError("O retorno do AutoFicha está vazio.")
+        raise FichaResultError(f"O retorno do {nome} está vazio.")
     try:
         data = json.loads(text)
     except ValueError as exc:
-        raise FichaResultError(f"O retorno do AutoFicha não é um JSON válido: {exc}") from exc
+        raise FichaResultError(f"O retorno do {nome} não é um JSON válido: {exc}") from exc
     if not isinstance(data, dict):
-        raise FichaResultError("O retorno do AutoFicha tem formato inesperado (esperado um objeto JSON).")
+        raise FichaResultError(f"O retorno do {nome} tem formato inesperado (esperado um objeto JSON).")
 
     sucesso = data.get("sucesso")
     if sucesso is not None and not isinstance(sucesso, bool):
@@ -97,14 +100,14 @@ def read_ficha_result(path: Path) -> FichaResult:
     if bruto is not None and not isinstance(bruto, str):
         raise FichaResultError("Retorno inválido: o campo 'status' deve ser um texto.")
     status_norm = _STATUS_ALIASES.get(bruto.strip().casefold()) if isinstance(bruto, str) else None
-    if bruto is None and sucesso is None:
+    if bruto is None and sucesso is None and exigir_status:
         raise FichaResultError("Retorno inválido: faltam os campos 'status' e 'sucesso'.")
-    if isinstance(bruto, str) and status_norm is None and sucesso is None:
+    if exigir_status and isinstance(bruto, str) and status_norm is None and sucesso is None:
         raise FichaResultError(f"Retorno inválido: status desconhecido ({bruto!r}).")
 
     raw = data.get("pastas_processadas")
     if not isinstance(raw, list):
-        raise FichaResultError("Retorno inválido: o campo 'pastas_processadas' deve ser uma lista.")
+        raise FichaResultError("Retorno inválido: o campo 'pastas_processadas' não existe ou não é uma lista.")
 
     pastas: list[Path] = []
     vistas: set[str] = set()
@@ -121,6 +124,8 @@ def read_ficha_result(path: Path) -> FichaResult:
         vistas.add(key)
         pastas.append(pasta)
 
+    if status_norm is None and sucesso is None:  # modo tolerante: o retorno só traz as pastas
+        status_norm = STATUS_TOTAL
     if status_norm is None:  # só o booleano: sucesso com pastas = total; false com pastas = parcial
         status_norm = STATUS_TOTAL if sucesso else (STATUS_PARCIAL if pastas else STATUS_FALHA)
 

@@ -87,7 +87,7 @@ class RunPanel(Card):
         self._set_running(True)
         self.statusMessage.emit("running", f"Executando {task}…" if task else "Executando automação…")
         try:
-            self.runner.start(launch.python, launch.script, args)
+            self.runner.start(launch.python, launch.script, args, launch.cwd)
         except Exception as exc:  # noqa: BLE001 - a UI não pode cair
             self._set_running(False)
             self.log.append("err", str(exc))

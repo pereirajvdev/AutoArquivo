@@ -66,6 +66,8 @@ class ExcelBatch:
     falhas: list[tuple[Path, str]] = field(default_factory=list)
     current: Path | None = None
     cancelled: bool = False
+    origem: str = "AutoFicha"   # nome do script que entregou as pastas (texto do resumo)
+    titulo: str = ""           # se preenchido, o resumo usa o formato "Total/Sucessos/Falhas"
     _next: int = 0
 
     @property
@@ -126,8 +128,16 @@ class ExcelBatch:
         return FichaState.PARCIAL
 
     def summary(self) -> str:
+        if self.titulo:
+            lines = [self.titulo, "", f"Total de pastas: {self.total}",
+                     f"Sucessos: {len(self.sucessos)}", f"Falhas: {len(self.falhas)}"]
+            if self.nao_processadas:
+                lines.append(f"Não processadas (execução cancelada): {len(self.nao_processadas)}")
+            if not self.sucessos and self.falhas:
+                lines.append("Falha total: nenhuma pasta foi convertida.")
+            return "\n".join(lines)
         lines = [
-            f"Pastas recebidas do AutoFicha: {self.recebidas}",
+            f"Pastas recebidas do {self.origem}: {self.recebidas}",
             f"Pastas processadas: {self.processadas}",
             f"Sucessos: {len(self.sucessos)}",
             f"Falhas: {len(self.falhas)}",

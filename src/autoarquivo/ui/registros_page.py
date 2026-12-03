@@ -43,6 +43,7 @@ Saída (ver ``saida.py``):
 
 from __future__ import annotations
 
+import dataclasses
 import logging
 import os
 import threading
@@ -68,7 +69,7 @@ from PySide6.QtWidgets import (
 from .. import saida
 from ..commands import build_autoficha_args, build_ficha_excel_args, build_registros_args
 from ..consolidacao import ConsolidacaoError, consolidar
-from ..config import FICHA_EXCEL_KEY, ModuleSpec
+from ..config import ModuleSpec
 from ..ficha_flow import (
     EXCEL_ENABLED_STATES,
     AvaliacaoFicha,
@@ -123,9 +124,7 @@ _REG_HEADERS = ["Matrícula", "Ano inicial", "Ano final"]
 
 _TASK_FICHA = "ficha"
 _TASK_EXCEL = "excel"
-_EXCEL_TASK_NAME = "Gerar Excel das Fichas"
 
-_NOME_ATUAL = "AutoFicha"   # anos >= ANO_CORTE
 _NOME_LEGADO = "JMSFicha"   # anos < ANO_CORTE
 
 _ORIGEM_CAMPO = "campo"      # pastas vêm do campo "Pasta específica"
@@ -145,6 +144,8 @@ class RegistrosPage(ModulePage):
 
     def __init__(self, spec: ModuleSpec, ctx: AppContext, parent: QWidget | None = None) -> None:
         super().__init__(spec, ctx, parent)
+        self._flow = spec.flow                 # textos/parâmetros do fluxo gerar -> Excel
+        self._excel_name = self._flow.excel_task
         self._planilha_atual = ""
 
         # --- estado da etapa "Gerar Excel das Fichas" (só usado quando spec.export_excel)
@@ -202,7 +203,8 @@ class RegistrosPage(ModulePage):
         self.sel_pasta = PathSelector(
             self.ctx.settings, f"{self.spec.key}_pasta", "dir",
             "Nenhuma pasta selecionada" if not self.spec.export_excel
-            else f"Selecione a pasta (--pasta) para liberar '{_EXCEL_TASK_NAME}'",
+            else (f"Selecione a pasta (--pasta) para liberar '{self._excel_name}'" if self._flow.pasta_libera_excel
+                  else "Opcional: pasta específica (--pasta)"),
             "Selecionar pasta", clearable=True)
 
         self.inputs = QWidget()
@@ -245,7 +247,7 @@ class RegistrosPage(ModulePage):
             self.btn_abrir_pasta = make_button("Abrir pasta", "folder")
             self.btn_abrir_pasta.setEnabled(False)
             self.btn_abrir_pasta.clicked.connect(self._on_abrir_pasta)
-            self.btn_excel = make_button(_EXCEL_TASK_NAME, "sheet")
+            self.btn_excel = make_button(self._excel_name, "sheet")
             self.btn_excel.setEnabled(False)  # habilitado só com uma pasta válida
             self.btn_excel.clicked.connect(self._on_excel)
             self.btn_abrir_excel = make_button("Abrir Excel", "file")
@@ -264,7 +266,8 @@ class RegistrosPage(ModulePage):
             row.setSpacing(10)
             label = QLabel("PASTA ESPECÍFICA")
             label.setObjectName("sectionLabel")
-            label.setToolTip("Enviada ao script em --pasta. O botão do Excel usa exatamente esta pasta.")
+            label.setToolTip("Enviada ao script em --pasta. O botão do Excel usa exatamente esta pasta."
+                             if self._flow.pasta_libera_excel else "Enviada ao script em --pasta (opcional).")
             row.addWidget(label)
             row.addWidget(self.sel_pasta, 1)
             extra.append(row)
@@ -549,7 +552,7 @@ class RegistrosPage(ModulePage):
         pasta; inválida bloqueia. Campo vazio só descarta o que veio do próprio campo (o retorno
         de uma execução do AutoFicha continua valendo).
         """
-        if self.btn_excel is None or self._locked():
+        if self.btn_excel is None or self._locked() or not self._flow.pasta_libera_excel:
             return ""
         texto = self.sel_pasta.path()
         if not texto:
@@ -563,12 +566,12 @@ class RegistrosPage(ModulePage):
             self._definir_pastas([], "", vazio=f"Pasta específica inválida: {' '.join(str(exc).split())}")
             self._set_state(FichaState.AGUARDANDO)
             if report:
-                self.show_status("error", f"{exc} '{_EXCEL_TASK_NAME}' bloqueado.", str(exc))
+                self.show_status("error", f"{exc} '{self._excel_name}' bloqueado.", str(exc))
             return str(exc)
         self._definir_pastas([pasta], _ORIGEM_CAMPO, "Pasta selecionada")
         self._set_state(FichaState.PRONTO, f"Pasta selecionada:\n{pasta}")
         if report:
-            self.show_status("ok", f"Pasta válida: {pasta}. '{_EXCEL_TASK_NAME}' liberado.")
+            self.show_status("ok", f"Pasta válida: {pasta}. '{self._excel_name}' liberado.")
         return ""
 
     def apply_pasta_inicial(self, raw: str) -> str:
@@ -587,7 +590,7 @@ class RegistrosPage(ModulePage):
         if erro:
             return erro
         self.run_panel.log.append(
-            "info", f"Pasta recebida em --pasta: {self._pastas[0]}. '{_EXCEL_TASK_NAME}' liberado para esta pasta.")
+            "info", f"Pasta recebida em --pasta: {self._pastas[0]}. '{self._excel_name}' liberado para esta pasta.")
         return ""
 
     # ----------------------------------------------------------------- execução
@@ -599,16 +602,13 @@ class RegistrosPage(ModulePage):
         pasta_txt = self.sel_pasta.path()
         pasta = validate_directory(pasta_txt, "Pasta específica") if pasta_txt else None
 
-        if self.btn_excel is None:  # Faltas: fluxo inalterado
-            servidores = validate_directory(self.ctx.get_servidores(), "Diretório padrão (Servidores)")
-            launch = resolve_launch(self.ctx.settings, self.spec.key)
-            args = build_registros_args(servidores, registros, pasta)
-            self._task = _TASK_FICHA
-            self.run_panel.log.append("info", f"Iniciando '{self.spec.title}' com {len(registros)} registro(s).")
-            self.run_panel.execute(launch, args)
-            return
+        # No modo direto, o AutoFaltas usa a pasta da planilha como destino quando
+        # ela contém vários servidores. Como aqui enviamos os dados via --registros
+        # (JSON), esse padrão precisa ser reproduzido explicitamente.
+        if pasta is None and self.spec.key == "faltas" and self._planilha_atual:
+            pasta = Path(self._planilha_atual).parent
 
-        # Ficha: valida todos os scripts necessários ANTES de iniciar qualquer um.
+        # Valida todos os scripts necessários ANTES de iniciar qualquer um.
         steps = self._planejar_fichas(registros, pasta)
         # Nova execução descarta o resultado anterior (pastas, Excel e caminhos) e bloqueia os
         # botões até um novo retorno válido.
@@ -628,18 +628,18 @@ class RegistrosPage(ModulePage):
         chave_legado = self.spec.legacy_script_key
         if chave_legado is None:
             divididos = None
-            partes = [(_NOME_ATUAL, self.spec.key, registros)]
+            partes = [(self._flow.producer, self.spec.key, registros)]
         else:
             divididos = dividir_por_ano(registros)
             partes = [(_NOME_LEGADO, chave_legado, list(divididos.legado)),
-                      (_NOME_ATUAL, self.spec.key, list(divididos.atual))]
+                      (self._flow.producer, self.spec.key, list(divididos.atual))]
 
         steps: list[FichaStep] = []
         servidores: Path | None = None
         for nome, chave, regs in partes:
             if not regs:
                 continue
-            if chave == self.spec.legacy_script_key:
+            if chave == self.spec.legacy_script_key or (chave == self.spec.key and self._flow.needs_servidores):
                 servidores = validate_directory(self.ctx.get_servidores(), "Diretório padrão (Servidores)")
             try:
                 launch = resolve_launch(self.ctx.settings, chave)
@@ -651,7 +651,7 @@ class RegistrosPage(ModulePage):
             self.run_panel.log.append(
                 "info", f"Divisão por ano (corte em {ANO_CORTE}): "
                         f"{_NOME_LEGADO} ({ANO_CORTE - 1} e anteriores) = {len(divididos.legado)} registro(s); "
-                        f"{_NOME_ATUAL} ({ANO_CORTE} em diante) = {len(divididos.atual)} registro(s).")
+                        f"{self._flow.producer} ({ANO_CORTE} em diante) = {len(divididos.atual)} registro(s).")
         return steps
 
     def _start_next_step(self) -> None:
@@ -678,11 +678,11 @@ class RegistrosPage(ModulePage):
                 f"{step.nome}: não foi possível criar o arquivo temporário de retorno:\n{exc}")
             return
 
-        if step.key == self.spec.key:
+        if step.key == self.spec.key and not self._flow.needs_servidores:
             args = build_autoficha_args(step.registros, step.retorno, step.pasta)
         else:
             if step.servidores is None:
-                raise ValidationError("Diretório padrão (Servidores) não definido para o JMSFicha.")
+                raise ValidationError(f"Diretório padrão (Servidores) não definido para o {step.nome}.")
             args = build_registros_args(step.servidores, step.registros, step.pasta, retorno=step.retorno)
         self._task = _TASK_FICHA
         self._set_state(FichaState.PROCESSANDO, f"Etapa {posicao}/{self._steps_total}: {step.nome}")
@@ -717,7 +717,7 @@ class RegistrosPage(ModulePage):
         task, self._task = self._task, ""
         if self._closing:
             return
-        if task == _TASK_FICHA and self.btn_excel is not None:
+        if task == _TASK_FICHA:
             self._on_ficha_step_finished(result)
         elif task == _TASK_EXCEL:
             self._on_excel_item_finished(result)
@@ -725,7 +725,7 @@ class RegistrosPage(ModulePage):
     # ----------------------------------- etapa 1: retorno do AutoFicha / JMSFicha
     def _on_ficha_step_finished(self, result: RunResult) -> None:
         step, self._step = self._step, None
-        nome = step.nome if step is not None else _NOME_ATUAL
+        nome = step.nome if step is not None else self._flow.producer
         retorno = step.retorno if step is not None else None
         try:
             ava = self._avaliar_ficha(result, retorno, nome)
@@ -763,24 +763,33 @@ class RegistrosPage(ModulePage):
             else:
                 self._finish_ficha(FichaState.PRONTO, "")
         else:
-            self._finish_ficha(FichaState.SEM_FICHAS, "Nenhum script salvou fichas.")
+            self._finish_ficha(FichaState.SEM_FICHAS, self._flow.sem_pastas)
 
     def _finish_ficha(self, state: FichaState, detail: str, cancelled: bool = False,
                       notify: bool = True) -> None:
         """Encerra a geração das fichas: consolida as pastas, atualiza o estado e informa no status."""
         self._pipeline = None
         self._step = None
+        if self._flow.lenient_return and state in (FichaState.PRONTO, FichaState.PARCIAL):
+            validas, invalidas = saida.classificar_pastas(self._acc_pastas)
+            for pasta_inv, motivo in invalidas:
+                self.run_panel.log.append("err", f"Pasta ignorada: {pasta_inv} — {motivo}")
+            self._acc_pastas = validas
+            if not validas:
+                state = FichaState.ERRO
+                detail = ("Nenhuma das pastas retornadas existe ou está acessível; "
+                          "não há pastas para converter.")
         pastas = list(self._acc_pastas) if state in (FichaState.PRONTO, FichaState.PARCIAL) else []
         self._acc_pastas = []
         self._parciais = []
         self._excels = []  # o Excel de uma execução anterior nunca vale para este resultado
         self._definir_pastas(pastas, _ORIGEM_RETORNO if pastas else "",
-                             "Fichas salvas em", _VAZIO_SEM_PASTAS)
+                             f"{self._flow.item_pl.capitalize()} salvas em", _VAZIO_SEM_PASTAS)
         self._set_state(state, detail)
         log_ = self.run_panel.log.append
         if state in (FichaState.PRONTO, FichaState.PARCIAL):
-            log_("info", f"{plural(len(pastas), 'pasta recebeu', 'pastas receberam')} fichas. "
-                         f"'Consolidar pastas' e '{_EXCEL_TASK_NAME}' estão disponíveis no topo da página.")
+            log_("info", f"{plural(len(pastas), 'pasta recebeu', 'pastas receberam')} {self._flow.item_pl}. "
+                         f"'Consolidar pastas' e '{self._excel_name}' estão disponíveis no topo da página.")
         elif detail:
             log_("err" if state is FichaState.ERRO else "info", detail)
 
@@ -790,26 +799,26 @@ class RegistrosPage(ModulePage):
         if state is FichaState.PARCIAL:
             self.show_status(
                 "warn", f"Concluído parcialmente: {plural(len(pastas), 'pasta recebeu', 'pastas receberam')} "
-                        f"fichas, com falhas. Veja o log. As pastas válidas foram aproveitadas.", detail)
+                        f"{self._flow.item_pl}, com falhas. Veja o log. As pastas válidas foram aproveitadas.", detail)
         elif state is FichaState.PRONTO:
             self.show_status(
                 "ok", f"Processamento concluído: {plural(len(pastas), 'pasta recebeu', 'pastas receberam')} "
-                      f"fichas. Use '{_EXCEL_TASK_NAME}' para gerar o Excel.")
+                      f"{self._flow.item_pl}. Use '{self._excel_name}' para gerar o Excel.")
         elif state is FichaState.SEM_FICHAS:
-            self.show_status("warn", f"Nenhuma ficha gerada. {detail}", detail)
+            self.show_status("warn", f"{self._flow.sem_status} {detail}", detail)
         elif cancelled:
             self.show_status("warn", detail or "Execução cancelada.", detail)
         else:
             self.show_status("error", f"Falha na automação: {detail} Veja o log (stderr).", detail)
 
     def _avaliar_ficha(self, result: RunResult, retorno: Path | None,
-                       nome: str = _NOME_ATUAL) -> AvaliacaoFicha:
+                       nome: str = "AutoFicha") -> AvaliacaoFicha:
         """Lê o JSON (sempre, independente do código de saída) e delega a decisão a ``avaliar_execucao``."""
         parsed: FichaResult | None = None
         read_error = "O arquivo de retorno não foi criado."
         if retorno is not None:
             try:
-                parsed = read_ficha_result(retorno)
+                parsed = read_ficha_result(retorno, nome=nome, exigir_status=not self._flow.lenient_return)
             except FichaResultError as exc:
                 read_error = str(exc)
         if parsed is not None:
@@ -899,14 +908,18 @@ class RegistrosPage(ModulePage):
             if erro:
                 raise ValidationError(erro)
         if self._state not in EXCEL_ENABLED_STATES or not self._pastas:
-            raise ValidationError("Selecione uma pasta válida ou execute o AutoFicha com sucesso "
+            raise ValidationError(f"Selecione uma pasta válida ou execute o {self._flow.producer} com sucesso "
                                   "(ao menos uma ficha salva) antes de gerar o Excel das fichas.")
-        self._excel_launch = resolve_launch(self.ctx.settings, FICHA_EXCEL_KEY)
+        launch = resolve_launch(self.ctx.settings, self._flow.excel_key)
+        if self._flow.excel_cwd_root:  # o conversor roda na raiz do projeto (pasta acima de src)
+            raiz = launch.script.parent.parent if launch.script.parent.name.lower() == "src" else launch.script.parent
+            launch = dataclasses.replace(launch, cwd=raiz)
+        self._excel_launch = launch
         self._excels = []  # nova geração: o Excel anterior não pode ser aberto como se fosse o novo
-        self._batch = ExcelBatch(list(self._pastas))
+        self._batch = ExcelBatch(list(self._pastas), origem=self._flow.producer, titulo=self._flow.summary_title)
         self._set_state(FichaState.GERANDO)
         self.run_panel.log.append(
-            "info", f"Iniciando '{_EXCEL_TASK_NAME}' em {plural(len(self._pastas), 'pasta', 'pastas')}.")
+            "info", f"Iniciando '{self._excel_name}' em {plural(len(self._pastas), 'pasta', 'pastas')}.")
         self._run_next_excel()
 
     def _run_next_excel(self) -> None:
@@ -942,7 +955,7 @@ class RegistrosPage(ModulePage):
             self._excel_antes = saida.snapshot_excels(pasta)  # para identificar o que será gerado
             self._task = _TASK_EXCEL
             self.run_panel.execute(self._excel_launch, build_ficha_excel_args(pasta),
-                                   _EXCEL_TASK_NAME, quiet=True)
+                                   self._excel_name, quiet=True)
             if batch.current is None:
                 return  # um "finished" síncrono já tratou e agendou a próxima
             if self.run_panel.is_running:
@@ -1001,7 +1014,7 @@ class RegistrosPage(ModulePage):
             aviso_excel = " O arquivo Excel não foi localizado nas pastas; 'Abrir Excel' permanece desabilitado."
         if state is FichaState.CONCLUIDO:
             self.show_status("ok" if not aviso_excel else "warn",
-                             f"Excel das fichas gerado com sucesso ({plural(ok, 'pasta', 'pastas')}).{aviso_excel}",
+                             f"{self._flow.excel_noun} gerado com sucesso ({plural(ok, 'pasta', 'pastas')}).{aviso_excel}",
                              full)
         elif state is FichaState.PARCIAL:
             self.show_status(
@@ -1010,7 +1023,7 @@ class RegistrosPage(ModulePage):
         else:
             extra = f" {forced_error}" if forced_error else ""
             self.show_status(
-                "error", f"Falha ao gerar o Excel das fichas: {falhas} falha(s) em {total} pasta(s).{extra} "
+                "error", f"Falha ao gerar o {self._flow.excel_noun}: {falhas} falha(s) em {total} pasta(s).{extra} "
                          "Veja o log.", full)
 
     # ------------------------------------------------------------ Abrir Excel
@@ -1168,6 +1181,8 @@ class RegistrosPage(ModulePage):
         elif self._pastas and self._state in EXCEL_ENABLED_STATES:
             tip = f"Gera o Excel em {plural(len(self._pastas), 'pasta', 'pastas')}."
         else:
-            tip = "Selecione uma pasta válida ou execute o AutoFicha com ao menos uma ficha salva."
+            tip = ("Selecione uma pasta válida ou execute o AutoFicha com ao menos uma ficha salva."
+                   if self._flow.pasta_libera_excel and self._flow.producer == "AutoFicha"
+                   else f"Disponível após executar o {self._flow.producer} com ao menos uma pasta retornada.")
         self.btn_excel.setToolTip(tip)
         self._refresh_saida()

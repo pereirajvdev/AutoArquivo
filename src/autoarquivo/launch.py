@@ -15,6 +15,7 @@ from .validators import ValidationError
 class Launch:
     python: str
     script: Path
+    cwd: Path | None = None  # None = pasta do script
 
 
 def _venv_python(script: Path) -> Path | None:

@@ -1,10 +1,10 @@
 """Convenção de argumentos enviados aos scripts externos.
 
-JMSFicha e Faltas::
+JMSFicha::
 
     python main.py --servidores "<dir>" --registros "<json>" [--pasta "<dir>"]
 
-AutoFicha::
+AutoFicha e AutoFaltas::
 
     python main.py --registros "<json>" --retorno "<arquivo.json>" [--pasta "<dir>"]
 
