@@ -80,14 +80,14 @@ LICENCAS_FERIAS_KEY = "licencas_ferias"
 
 FALTAS_FLOW = FichaFlow(
     producer="AutoFaltas",
-    excel_task="Gerar Excel",
+    excel_task="Gerar Excel das Faltas",
     excel_noun="Excel das faltas",
     excel_key=FALTAS_EXCEL_KEY,
     summary_title="Conversão de faltas concluída.",
     needs_servidores=False,
     excel_cwd_root=True,
     lenient_return=True,
-    pasta_libera_excel=False,
+    pasta_libera_excel=True,
     item_pl="faltas",
     sem_pastas="O AutoFaltas não retornou pastas; não há pastas para converter.",
     sem_status="Nenhuma pasta para converter.",

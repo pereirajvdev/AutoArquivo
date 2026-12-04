@@ -13,7 +13,6 @@ Barra superior (mesmo padrão da Ficha): "Abrir Excel" (Servidores.xlsx da execu
 
 from __future__ import annotations
 
-import os
 from datetime import datetime
 from pathlib import Path
 
@@ -33,7 +32,7 @@ from PySide6.QtWidgets import (
 from .. import saida
 from ..commands import (build_autofaltas_args, build_ferias_args, build_levantamento_args,
                         build_licencas_ferias_args)
-from ..config import LICENCAS_FERIAS_KEY, ModuleSpec
+from ..config import FALTAS_EXCEL_KEY, LICENCAS_FERIAS_KEY, ModuleSpec
 from ..launch import resolve_launch
 from ..models import Servidor, editar_servidor
 from ..runner import RunResult
@@ -65,12 +64,14 @@ class FeriasPage(ModulePage):
         self.btn_abrir_excel: QPushButton | None = None
         self.btn_licencas: QPushButton | None = None
         self.btn_faltas: QPushButton | None = None
+        self.btn_faltas_excel: QPushButton | None = None
         self.btn_abrir_pasta: QPushButton | None = None
         self._excel_path: Path | None = None   # Servidores.xlsx da execução atual
         self._pasta_sugerida = ""              # última pasta preenchida automaticamente
         self._busy = False
         self._ferias_concluidas = False
         self._run_is_ferias = False
+        self._faltas_excel_running = False
 
         self._build_ui()
         self.m_servidores.changed.connect(self._refresh_resumo)
@@ -135,9 +136,12 @@ class FeriasPage(ModulePage):
         self.btn_faltas = make_button("Gerar faltas", "calendar-x",
                                       tooltip="Disponível após executar férias com sucesso.")
         self.btn_faltas.clicked.connect(self._on_gerar_faltas)
+        self.btn_faltas_excel = make_button("Faltas PDF para Excel", "file")
+        self.btn_faltas_excel.clicked.connect(self._on_faltas_pdf_excel)
         self.btn_abrir_pasta = make_button("Abrir pasta", "folder")
         self.btn_abrir_pasta.clicked.connect(self._on_abrir_pasta)
-        actions = [self.btn_abrir_excel, self.btn_licencas, self.btn_faltas, self.btn_abrir_pasta]
+        actions = [self.btn_abrir_excel, self.btn_licencas, self.btn_faltas,
+                   self.btn_faltas_excel, self.btn_abrir_pasta]
 
         row = QHBoxLayout()
         row.setContentsMargins(0, 0, 0, 0)
@@ -356,6 +360,8 @@ class FeriasPage(ModulePage):
         self._sync_ui()
 
     def _on_run_finished(self, result: RunResult) -> None:
+        if self._faltas_excel_running:
+            self._faltas_excel_running = False
         if self._run_is_ferias:
             self._ferias_concluidas = result.status == "success"
             self._run_is_ferias = False
@@ -403,12 +409,25 @@ class FeriasPage(ModulePage):
             importacao = read_registros_ferias(arquivo)
         except SpreadsheetError as exc:
             raise ValidationError(str(exc)) from exc
+        faltas_pasta = pasta / "Faltas"
         launch = resolve_launch(self.ctx.settings, "faltas")
-        args = build_autofaltas_args(importacao.registros, pasta)
+        args = build_autofaltas_args(importacao.registros, faltas_pasta)
         self.run_panel.execute(launch, args, task="Faltas")
         self.run_panel.log.append(
             "info", f"Enviados {plural(len(importacao.registros), 'vínculo', 'vínculos')} da planilha para o AutoFaltas."
         )
+        self._sync_ui()
+
+    @guarded
+    def _on_faltas_pdf_excel(self) -> None:
+        if self._busy:
+            raise ValidationError("Aguarde o término da execução em andamento.")
+        pasta = validate_directory(self.sel_pasta.path(), "Pasta") / "Faltas"
+        if not pasta.is_dir():
+            raise ValidationError(f"A pasta de faltas não foi encontrada: {pasta}")
+        launch = resolve_launch(self.ctx.settings, FALTAS_EXCEL_KEY)
+        self._faltas_excel_running = True
+        self.run_panel.execute(launch, [str(pasta)], task="Faltas PDF para Excel")
         self._sync_ui()
 
     # ------------------------------------------------------------ Abrir pasta
@@ -459,6 +478,13 @@ class FeriasPage(ModulePage):
             self.btn_faltas.setToolTip(
                 "Lê matrícula e período aquisitivo da planilha atualizada e executa o AutoFaltas."
                 if faltas_ok else "Disponível após executar férias com sucesso.")
+        if self.btn_faltas_excel is not None:
+            faltas_pasta = Path(self.sel_pasta.path()) / "Faltas"
+            faltas_pasta_ok = self._pasta_valida() and faltas_pasta.is_dir()
+            self.btn_faltas_excel.setEnabled(faltas_pasta_ok and not busy)
+            self.btn_faltas_excel.setToolTip(
+                f"Executa o conversor na pasta {faltas_pasta}." if faltas_pasta_ok
+                else "Disponível quando existir uma pasta Faltas dentro da pasta selecionada.")
         pasta_ok = self._pasta_valida()
         self.btn_abrir_pasta.setEnabled(pasta_ok)
         self.btn_abrir_pasta.setToolTip(

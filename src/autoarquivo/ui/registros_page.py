@@ -1181,8 +1181,8 @@ class RegistrosPage(ModulePage):
         elif self._pastas and self._state in EXCEL_ENABLED_STATES:
             tip = f"Gera o Excel em {plural(len(self._pastas), 'pasta', 'pastas')}."
         else:
-            tip = ("Selecione uma pasta válida ou execute o AutoFicha com ao menos uma ficha salva."
-                   if self._flow.pasta_libera_excel and self._flow.producer == "AutoFicha"
+            tip = ("Selecione uma pasta válida para liberar o conversor."
+                   if self._flow.pasta_libera_excel
                    else f"Disponível após executar o {self._flow.producer} com ao menos uma pasta retornada.")
         self.btn_excel.setToolTip(tip)
         self._refresh_saida()
