@@ -14,11 +14,13 @@ Barra superior (mesmo padrão da Ficha): "Abrir Excel" (Servidores.xlsx da execu
 from __future__ import annotations
 
 import os
+from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QGridLayout,
+    QCheckBox,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -29,7 +31,7 @@ from PySide6.QtWidgets import (
 )
 
 from .. import saida
-from ..commands import build_ferias_args
+from ..commands import build_ferias_args, build_levantamento_args
 from ..config import ModuleSpec
 from ..launch import resolve_launch
 from ..models import Servidor, editar_servidor
@@ -97,6 +99,15 @@ class FeriasPage(ModulePage):
         right_col.setSpacing(14)
         right_col.addWidget(self._card_servidores(), 2)
         self.run_panel = RunPanel(self.spec.action_text)
+        self.chk_levantamento = QCheckBox("Levantamento")
+        self.ed_data_levantamento = QLineEdit()
+        self.ed_data_levantamento.setPlaceholderText("dd/mm/aaaa (opcional)")
+        self.ed_data_levantamento.setMaximumWidth(150)
+        levantamento_row = QHBoxLayout()
+        levantamento_row.addWidget(self.chk_levantamento)
+        levantamento_row.addWidget(self.ed_data_levantamento)
+        levantamento_row.addStretch(1)
+        self.run_panel.body.insertLayout(0, levantamento_row)
         right_col.addWidget(self.run_panel, 3)
 
         splitter = QSplitter(Qt.Orientation.Horizontal)
@@ -319,7 +330,20 @@ class FeriasPage(ModulePage):
         self.run_panel.log.append(
             "info", f"{SERVIDORES_XLSX} gravado com {plural(len(servidores), 'servidor', 'servidores')}: "
                     f"{self._excel_path}")
-        self.run_panel.execute(launch, build_ferias_args(self._excel_path), task="Férias")
+        if self.chk_levantamento.isChecked():
+            raw_date = self.ed_data_levantamento.text().strip()
+            date_arg = None
+            if raw_date:
+                try:
+                    date_arg = datetime.strptime(raw_date, "%d/%m/%Y").strftime("%d/%m/%Y")
+                except ValueError as exc:
+                    set_prop(self.ed_data_levantamento, "invalid", True)
+                    raise ValidationError("Informe a data do Levantamento no formato dd/mm/aaaa.") from exc
+            args = build_levantamento_args(self._excel_path, date_arg)
+        else:
+            args = build_ferias_args(self._excel_path)
+        set_prop(self.ed_data_levantamento, "invalid", False)
+        self.run_panel.execute(launch, args, task="Férias")
         self._sync_ui()
 
     def _on_running_changed(self, running: bool) -> None:
@@ -370,6 +394,8 @@ class FeriasPage(ModulePage):
     def _sync_ui(self) -> None:
         busy = self._busy
         self.inputs.setEnabled(not busy)
+        self.chk_levantamento.setEnabled(not busy)
+        self.ed_data_levantamento.setEnabled(not busy)
         self.t_servidores.setEnabled(not busy)
         self.sel_pasta.setEnabled(not busy)
         if self.btn_abrir_excel is None or self.btn_abrir_pasta is None:

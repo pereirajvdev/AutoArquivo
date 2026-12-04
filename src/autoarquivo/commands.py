@@ -121,11 +121,14 @@ def write_registros_file(itens: Iterable[str]) -> Path:
 
 def build_levantamento_args(
     planilha: Path,
+    data: str | None = None,
     saida: Path | None = None,
     registros: Path | None = None,
 ) -> list[str]:
     """Argumentos do Levantamento (``--sec``). ``--saida`` e ``--registros`` são omitidos quando não informados."""
     args = [str(planilha), ARG_SEC]
+    if data:
+        args.append(data)
     if saida is not None:
         args += [ARG_SAIDA, str(saida)]
     if registros is not None:
