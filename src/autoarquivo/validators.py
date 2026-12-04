@@ -157,7 +157,11 @@ def parse_name(raw: Any) -> str:
         raise ValidationError("Informe um nome.")
     if not any(c.isalpha() for c in name):
         raise ValidationError(f"Nome inválido: '{name}'.")
-    return name
+    particulas = {"de", "da", "do", "das", "dos"}
+    return " ".join(
+        parte.lower() if parte.casefold() in particulas else parte.title()
+        for parte in name.split(" ")
+    )
 
 
 def name_key(name: str) -> str:
