@@ -76,6 +76,7 @@ class ModuleSpec:
 # Chaves dos scripts auxiliares (ver EXTRA_SCRIPTS).
 JMS_FICHA_KEY = "jms_ficha"
 FALTAS_EXCEL_KEY = "faltas_excel"
+LICENCAS_FERIAS_KEY = "licencas_ferias"
 
 FALTAS_FLOW = FichaFlow(
     producer="AutoFaltas",
@@ -112,6 +113,7 @@ EXTRA_SCRIPTS: dict[str, tuple[str, str]] = {
     FICHA_EXCEL_KEY: ("FichaPDFToExcel", "Ficha → Excel"),
     JMS_FICHA_KEY: ("JMSFicha", "JMSFicha (2008 e anteriores)"),
     FALTAS_EXCEL_KEY: ("FaltasPDFToExcel", "Faltas → Excel"),
+    LICENCAS_FERIAS_KEY: ("AutoLicenca", "AutoLicenca (Férias)"),
 }
 # Caminho do script dentro da pasta irmã, quando difere de ``src/main.py``.
 EXTRA_SCRIPT_RELATIVE: dict[str, Path] = {

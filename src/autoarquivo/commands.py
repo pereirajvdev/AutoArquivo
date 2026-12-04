@@ -98,6 +98,11 @@ def build_ferias_args(planilha: Path) -> list[str]:
     """AutoFérias: caminho completo de Servidores.xlsx como único argumento posicional."""
     return [str(planilha)]
 
+
+def build_licencas_ferias_args(planilha: Path) -> list[str]:
+    """AutoLicenca recebe a planilha de férias e processa por matrículas."""
+    return [str(planilha), "--matriculas"]
+
 def registros_ferias_to_json(itens: Iterable[str]) -> str:
     """``{"registros":["João Silva","12345"]}`` (nomes e matrículas na mesma lista)."""
     return _json({"registros": list(itens)})

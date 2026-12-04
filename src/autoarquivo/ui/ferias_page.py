@@ -31,8 +31,8 @@ from PySide6.QtWidgets import (
 )
 
 from .. import saida
-from ..commands import build_ferias_args, build_levantamento_args
-from ..config import ModuleSpec
+from ..commands import build_ferias_args, build_levantamento_args, build_licencas_ferias_args
+from ..config import LICENCAS_FERIAS_KEY, ModuleSpec
 from ..launch import resolve_launch
 from ..models import Servidor, editar_servidor
 from ..runner import RunResult
@@ -127,8 +127,8 @@ class FeriasPage(ModulePage):
         self.btn_abrir_excel = make_button("Abrir Excel", "file")
         self.btn_abrir_excel.clicked.connect(self._on_abrir_excel)
         self.btn_licencas = make_button("Gerar licenças", "clipboard",
-                                        tooltip="Funcionalidade reservada para uma versão futura.")
-        self.btn_licencas.setEnabled(False)
+                                        tooltip="Disponível depois de gerar a planilha de férias.")
+        self.btn_licencas.clicked.connect(self._on_gerar_licencas)
         self.btn_faltas = make_button("Gerar faltas", "calendar-x",
                                       tooltip="Funcionalidade reservada para uma versão futura.")
         self.btn_faltas.setEnabled(False)
@@ -371,6 +371,18 @@ class FeriasPage(ModulePage):
                 "Verifique se há um aplicativo padrão para .xlsx.") from exc
         self.show_status("ok", f"Abrindo {arquivo.name}…")
 
+    @guarded
+    def _on_gerar_licencas(self) -> None:
+        if self._busy:
+            raise ValidationError("Aguarde o término da execução em andamento.")
+        arquivo = self._excel_path
+        if arquivo is None or not arquivo.is_file():
+            self._excel_path = None
+            self._sync_ui()
+            raise ValidationError(f"{SERVIDORES_XLSX} não encontrado. Execute férias para gerar a planilha.")
+        launch = resolve_launch(self.ctx.settings, LICENCAS_FERIAS_KEY)
+        self.run_panel.execute(launch, build_licencas_ferias_args(arquivo), task="Licenças")
+
     # ------------------------------------------------------------ Abrir pasta
     @guarded
     def _on_abrir_pasta(self) -> None:
@@ -408,6 +420,11 @@ class FeriasPage(ModulePage):
         self.btn_abrir_excel.setToolTip(
             f"Abre {self._excel_path}" if excel_ok
             else f"Disponível depois de executar (gera {SERVIDORES_XLSX} na pasta selecionada).")
+        if self.btn_licencas is not None:
+            self.btn_licencas.setEnabled(excel_ok and not busy)
+            self.btn_licencas.setToolTip(
+                "Executa o AutoLicenca com a planilha de férias e a opção --matriculas."
+                if excel_ok else f"Disponível depois de gerar {SERVIDORES_XLSX}.")
         pasta_ok = self._pasta_valida()
         self.btn_abrir_pasta.setEnabled(pasta_ok)
         self.btn_abrir_pasta.setToolTip(
