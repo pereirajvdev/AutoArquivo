@@ -72,6 +72,11 @@ def parse_matriculas(text: str) -> list[str]:
         )
     return result
 
+def parse_matricula_opcional(raw: Any) -> str:
+    """Matrícula opcional: vazia => ''; preenchida => normalizada (como normalize_matricula)."""
+    text = str(raw or "").strip()
+    return normalize_matricula(text) if text else ""
+
 
 # ------------------------------------------------------------------------ anos
 def parse_year(raw: Any, label: str = "Ano") -> int:

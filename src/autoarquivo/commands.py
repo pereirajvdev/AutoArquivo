@@ -14,7 +14,7 @@ como numa execução parcial do JMSFicha).
 
 Férias::
 
-    python main.py --nomes "<json>" --saida "<dir>"
+    python main.py "<Servidores.xlsx>"
 
 Férias - Levantamento (modo ``--sec`` do AutoFérias; a planilha vem SEMPRE primeiro,
 pois ``--sec`` aceita uma data opcional e, antes dela, tentaria consumi-la)::
@@ -94,9 +94,9 @@ def build_autoficha_args(
     return args
 
 
-def build_ferias_args(nomes: Iterable[str], saida: Path) -> list[str]:
-    return [ARG_NOMES, nomes_to_json(nomes), ARG_SAIDA, str(saida)]
-
+def build_ferias_args(planilha: Path) -> list[str]:
+    """AutoFérias: caminho completo de Servidores.xlsx como único argumento posicional."""
+    return [str(planilha)]
 
 def registros_ferias_to_json(itens: Iterable[str]) -> str:
     """``{"registros":["João Silva","12345"]}`` (nomes e matrículas na mesma lista)."""

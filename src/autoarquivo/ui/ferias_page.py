@@ -1,11 +1,14 @@
-"""Módulo Férias: nomes ou matrículas (manual ou planilha) + diretório de saída.
+"""Módulo Férias: servidores (matrícula opcional + nome obrigatório) e pasta de trabalho.
 
-* "Executar férias": fluxo original (``--nomes`` / ``--saida``).
-* "Levantamento": roda o AutoFérias em modo ``--sec`` sobre a planilha selecionada,
-  enviando a lista da tabela (nomes e matrículas) em ``--registros`` (JSON temporário)
-  e, se preenchido, o diretório de saída em ``--saida``.
+Fluxo de "Executar férias":
 
-A tabela de nomes/matrículas é editável direto na célula (coluna "Nome ou matrícula").
+1. valida os servidores e a pasta (campo "Pasta");
+2. grava ``Servidores.xlsx`` nessa pasta (coluna A = matrícula, se houver; coluna B = nome;
+   uma linha por servidor, sem cabeçalho);
+3. executa o AutoFérias passando o caminho completo do arquivo como argumento posicional.
+
+Barra superior (mesmo padrão da Ficha): "Abrir Excel" (Servidores.xlsx da execução atual),
+"Gerar licenças" e "Gerar faltas" (reservados, ainda sem função) e "Abrir pasta".
 """
 
 from __future__ import annotations
@@ -14,109 +17,87 @@ import os
 from pathlib import Path
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QLineEdit, QPushButton, QSplitter, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (
+    QGridLayout,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QPushButton,
+    QSplitter,
+    QVBoxLayout,
+    QWidget,
+)
 
-from ..commands import build_ferias_args, build_levantamento_args, write_registros_file
+from .. import saida
+from ..commands import build_ferias_args
 from ..config import ModuleSpec
-from ..ficha_result import discard
 from ..launch import resolve_launch
-from ..models import Nome, editar_identificador
+from ..models import Servidor, editar_servidor
 from ..runner import RunResult
-from ..spreadsheet import SpreadsheetError, read_nomes
+from ..spreadsheet import SpreadsheetError, read_nomes, write_servidores
 from ..table_model import ItemTableModel
 from ..validators import (
     ValidationError,
-    parse_identificadores,
+    parse_matricula_opcional,
+    parse_name,
     validate_directory,
-    validate_file,
 )
 from .base_page import AppContext, ModulePage, column_layout, guarded, scroll_column
-from .dialogs import confirm
 from .run_panel import RunPanel
 from .widgets import Card, ManagedTable, PathSelector, make_button, plural, set_prop
+
+SERVIDORES_XLSX = "Servidores.xlsx"
+_HEADERS = ["Matrícula", "Nome", "Origem"]
+
+
+def _row(s: Servidor) -> tuple:
+    return (s.matricula, s.nome, s.origem)
 
 
 class FeriasPage(ModulePage):
     def __init__(self, spec: ModuleSpec, ctx: AppContext, parent: QWidget | None = None) -> None:
         super().__init__(spec, ctx, parent)
-        self.m_nomes = ItemTableModel(["Nome ou matrícula", "Tipo", "Origem"],
-                                      lambda n: (n.texto, n.tipo, n.origem), key=lambda n: n.chave,
-                                      editable_columns=(0,), setter=editar_identificador)
-        self.btn_levantamento: QPushButton | None = None
-        self._registros_tmp: Path | None = None   # JSON temporário do Levantamento em curso
-        self._saida_sugerida = ""                 # última pasta preenchida automaticamente em "Saída"
+        self.m_servidores = ItemTableModel(_HEADERS, _row, key=lambda s: s.chave,
+                                           editable_columns=(0, 1), setter=editar_servidor)
+        self.btn_abrir_excel: QPushButton | None = None
+        self.btn_licencas: QPushButton | None = None
+        self.btn_faltas: QPushButton | None = None
+        self.btn_abrir_pasta: QPushButton | None = None
+        self._excel_path: Path | None = None   # Servidores.xlsx da execução atual
+        self._pasta_sugerida = ""              # última pasta preenchida automaticamente
+        self._busy = False
+
         self._build_ui()
-        self.m_nomes.changed.connect(self._refresh_resumo)
+        self.m_servidores.changed.connect(self._refresh_resumo)
+        self.sel_pasta.edit.textChanged.connect(lambda _t: self._sync_ui())
         self.run_panel.startRequested.connect(self._on_start)
         self.run_panel.runningChanged.connect(self._on_running_changed)
         self.run_panel.finished.connect(self._on_run_finished)
         self.run_panel.statusMessage.connect(self.show_status)
         self._refresh_resumo()
+        self._sync_ui()
 
+    # ------------------------------------------------------------------ UI
     def _build_ui(self) -> None:
+        self.sel_pasta = PathSelector(
+            self.ctx.settings, "ferias_pasta", "dir",
+            f"Selecione a pasta onde {SERVIDORES_XLSX} será criado",
+            "Selecionar pasta", clearable=True)
+
         self.inputs = QWidget()
         col = column_layout(self.inputs)
-
-        # --- nomes
-        nomes = Card("Nomes e matrículas",
-                     "Adicione manualmente (várias matrículas separadas por vírgula) ou importe de uma "
-                     "planilha. Duplicatas são ignoradas. Dois cliques numa célula (ou F2) para editar.",
-                     "plus")
-        self.ed_nome = QLineEdit()
-        self.ed_nome.setPlaceholderText("Nome completo ou matrícula (ex.: 1234 ou 1.234)")
-        btn = make_button("Adicionar", "plus", "primary")
-        row = QHBoxLayout()
-        row.setSpacing(8)
-        row.addWidget(self.ed_nome, 1)
-        row.addWidget(btn)
-        nomes.add(row)
-        self.t_nomes = ManagedTable(self.m_nomes, ("registro", "registros"),
-                                    "Nenhum nome ou matrícula adicionado.")
-        self.t_nomes.messageRaised.connect(self.show_status)
-        nomes.add(self.t_nomes)
-        btn.clicked.connect(self._add_nome)
-        self.ed_nome.returnPressed.connect(self._add_nome)
-        self.ed_nome.textChanged.connect(lambda _t: set_prop(self.ed_nome, "invalid", False))
-        col.addWidget(nomes, 1)
-
-        # --- planilha
-        planilha = Card("Planilha Excel",
-                        "A coluna de nomes é identificada automaticamente (ex.: 'Nome'). "
-                        "O Levantamento processa esta planilha.", "sheet")
-        self.sel_planilha = PathSelector(
-            self.ctx.settings, "ferias_planilha", "file", "Nenhuma planilha selecionada",
-            "Selecionar planilha Excel", "Planilhas Excel (*.xlsx *.xlsm);;Todos os arquivos (*)",
-            editable=False, button_text="Selecionar planilha")
-        planilha.add(self.sel_planilha)
-        self.lbl_planilha = QLabel("")
-        self.lbl_planilha.setObjectName("muted")
-        self.lbl_planilha.setWordWrap(True)
-        planilha.add(self.lbl_planilha)
-        self.sel_planilha.pathChanged.connect(self._on_planilha)
-        col.addWidget(planilha)
-
-        # --- saída
-        saida = Card("Diretório de saída",
-                     "Onde os dados gerados serão salvos (--saida). Ao importar uma planilha, vem preenchido "
-                     "com a pasta dela; altere se quiser salvar em outro lugar.", "folder")
-        self.sel_saida = PathSelector(
-            self.ctx.settings, "ferias_saida", "dir", "Nenhum diretório selecionado",
-            "Selecionar diretório de saída")
-        saida.add(self.sel_saida)
-        col.addWidget(saida)
+        col.addWidget(self._card_form())
+        col.addWidget(self._card_planilha())
+        col.addStretch(1)
 
         right = QWidget()
         right.setObjectName("pageBody")
         right_col = QVBoxLayout(right)
         right_col.setContentsMargins(8, 0, 0, 0)
         right_col.setSpacing(14)
-        resumo = Card("Resumo", "Dados que serão enviados ao script.", "file")
-        self.lbl_resumo = QLabel("")
-        self.lbl_resumo.setWordWrap(True)
-        resumo.add(self.lbl_resumo)
-        right_col.addWidget(resumo)
+        right_col.addWidget(self._card_servidores(), 2)
         self.run_panel = RunPanel(self.spec.action_text)
-        right_col.addWidget(self.run_panel, 1)
+        right_col.addWidget(self.run_panel, 3)
 
         splitter = QSplitter(Qt.Orientation.Horizontal)
         splitter.addWidget(scroll_column(self.inputs))
@@ -125,40 +106,144 @@ class FeriasPage(ModulePage):
         splitter.setStretchFactor(1, 6)
         splitter.setChildrenCollapsible(False)
 
-        self.btn_levantamento = make_button(
-            "Levantamento", "clipboard",
-            tooltip="Executa o AutoFérias em modo --sec (levantamento por secretaria) na planilha selecionada.")
-        self.btn_levantamento.clicked.connect(self._on_levantamento)
-
         layout = QVBoxLayout(self)
         layout.setContentsMargins(24, 20, 24, 16)
         layout.setSpacing(16)
-        layout.addLayout(self.make_toolbar([self.btn_levantamento]))
+        layout.addLayout(self._toolbar())
         layout.addWidget(splitter, 1)
 
-    # ------------------------------------------------------------------ nomes
-    @guarded
-    def _add_nome(self) -> None:
+    def _toolbar(self) -> QVBoxLayout:
+        self.btn_abrir_excel = make_button("Abrir Excel", "file")
+        self.btn_abrir_excel.clicked.connect(self._on_abrir_excel)
+        self.btn_licencas = make_button("Gerar licenças", "clipboard",
+                                        tooltip="Funcionalidade reservada para uma versão futura.")
+        self.btn_licencas.setEnabled(False)
+        self.btn_faltas = make_button("Gerar faltas", "calendar-x",
+                                      tooltip="Funcionalidade reservada para uma versão futura.")
+        self.btn_faltas.setEnabled(False)
+        self.btn_abrir_pasta = make_button("Abrir pasta", "folder")
+        self.btn_abrir_pasta.clicked.connect(self._on_abrir_pasta)
+        actions = [self.btn_abrir_excel, self.btn_licencas, self.btn_faltas, self.btn_abrir_pasta]
+
+        row = QHBoxLayout()
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(10)
+        label = QLabel("PASTA")
+        label.setObjectName("sectionLabel")
+        label.setToolTip(f"Pasta onde {SERVIDORES_XLSX} é criado antes de executar o AutoFérias.")
+        row.addWidget(label)
+        row.addWidget(self.sel_pasta, 1)
+        return self.make_toolbar(actions, [row])
+
+    def _card_form(self) -> Card:
+        card = Card("Servidor",
+                    "Nome é obrigatório; matrícula é opcional (1234 ou 1.234). Para vários servidores, "
+                    "adicione um de cada vez: cada um vira uma linha em “Servidores que serão "
+                    "processados”.", "plus")
+        self.ed_matricula = QLineEdit()
+        self.ed_matricula.setPlaceholderText("opcional")
+        self.ed_nome = QLineEdit()
+        self.ed_nome.setPlaceholderText("Nome completo do servidor")
+
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(8)
+        grid.setVerticalSpacing(4)
+        for col, (texto, edit, peso) in enumerate((("Matrícula", self.ed_matricula, 2),
+                                                   ("Nome", self.ed_nome, 5))):
+            rotulo = QLabel(texto)
+            rotulo.setObjectName("muted")
+            grid.addWidget(rotulo, 0, col)
+            grid.addWidget(edit, 1, col)
+            grid.setColumnStretch(col, peso)
+        card.add(grid)
+
+        btn = make_button("Adicionar servidor", "plus", "primary")
+        row = QHBoxLayout()
+        row.addStretch(1)
+        row.addWidget(btn)
+        card.add(row)
+
+        btn.clicked.connect(self._add_entrada)
+        for edit in (self.ed_matricula, self.ed_nome):
+            edit.returnPressed.connect(self._add_entrada)
+            edit.textChanged.connect(lambda _t, e=edit: set_prop(e, "invalid", False))
+        return card
+
+    def _card_planilha(self) -> Card:
+        card = Card("Importar nomes de planilha",
+                    "Opcional. A coluna de nomes é identificada automaticamente (ex.: 'Nome'); "
+                    "os nomes entram na lista sem matrícula. Ao importar, a pasta da planilha "
+                    "preenche o campo Pasta (se estiver vazio).", "sheet")
+        self.sel_planilha = PathSelector(
+            self.ctx.settings, "ferias_planilha", "file", "Nenhuma planilha selecionada",
+            "Selecionar planilha Excel", "Planilhas Excel (*.xlsx *.xlsm);;Todos os arquivos (*)",
+            editable=False, button_text="Selecionar planilha")
+        card.add(self.sel_planilha)
+        self.lbl_planilha = QLabel("")
+        self.lbl_planilha.setObjectName("muted")
+        self.lbl_planilha.setWordWrap(True)
+        card.add(self.lbl_planilha)
+        self.sel_planilha.pathChanged.connect(self._on_planilha)
+        return card
+
+    def _card_servidores(self) -> Card:
+        card = Card("Servidores que serão processados",
+                    f"Ao executar, estes dados são gravados em {SERVIDORES_XLSX} (coluna A: matrícula; "
+                    "coluna B: nome). Dois cliques (ou F2) editam a célula.", "file")
+        self.t_servidores = ManagedTable(
+            self.m_servidores, ("servidor", "servidores"),
+            "Adicione um servidor ou importe uma planilha.",
+            remove_text="Excluir selecionados", clear_text="Limpar tabela")
+        self.t_servidores.messageRaised.connect(self.show_status)
+        card.add(self.t_servidores, 1)
+        self.lbl_resumo = QLabel("")
+        self.lbl_resumo.setObjectName("muted")
+        self.lbl_resumo.setWordWrap(True)
+        card.add(self.lbl_resumo)
+        return card
+
+    # ------------------------------------------------------------ formulário
+    def _ler_formulario(self) -> Servidor | None:
+        """Servidor digitado no formulário; ``None`` se ambos os campos estão vazios.
+
+        Nome é obrigatório (com ou sem matrícula); matrícula, se preenchida, precisa ser válida.
+        """
+        for edit in (self.ed_matricula, self.ed_nome):
+            set_prop(edit, "invalid", False)
+        mat_txt = self.ed_matricula.text().strip()
+        nome_txt = self.ed_nome.text().strip()
+        if not mat_txt and not nome_txt:
+            return None
         try:
-            entradas = parse_identificadores(self.ed_nome.text())
+            nome = parse_name(nome_txt)
         except ValidationError:
             set_prop(self.ed_nome, "invalid", True)
             raise
-        novos, repetidos = self.m_nomes.add_many(Nome(texto, "Manual", tipo) for tipo, texto in entradas)
-        if novos == 0:
-            set_prop(self.ed_nome, "invalid", True)
-            raise ValidationError(
-                "Este item já foi adicionado." if len(entradas) == 1 else "Todas as matrículas já foram adicionadas.")
-        if len(entradas) == 1:
-            msg = f"'{entradas[0][1]}' adicionado."
-        else:
-            msg = f"{plural(novos, 'matrícula adicionada', 'matrículas adicionadas')}."
-            if repetidos:
-                msg += f" {repetidos} já existente(s) ignorada(s)."
-        self.show_status("ok", msg)
+        try:
+            matricula = parse_matricula_opcional(mat_txt)
+        except ValidationError:
+            set_prop(self.ed_matricula, "invalid", True)
+            raise
+        return Servidor(matricula, nome, "Manual")
+
+    def _limpar_formulario(self) -> None:
+        self.ed_matricula.clear()
         self.ed_nome.clear()
+
+    @guarded
+    def _add_entrada(self) -> None:
+        servidor = self._ler_formulario()
+        if servidor is None:
+            set_prop(self.ed_nome, "invalid", True)
+            raise ValidationError("Informe o nome do servidor.")
+        if not self.m_servidores.add(servidor):
+            set_prop(self.ed_nome, "invalid", True)
+            raise ValidationError("Este servidor já foi adicionado.")
+        self.show_status("ok", f"'{servidor.nome}' adicionado.")
+        self._limpar_formulario()
         self.ed_nome.setFocus()
 
+    # --------------------------------------------------------------- planilha
     def _on_planilha(self, path: str) -> None:
         if not path:
             return
@@ -173,107 +258,134 @@ class FeriasPage(ModulePage):
             self.show_status("error", f"Falha ao interpretar a planilha: {exc}", "Consulte o log.")
             self.sel_planilha.set_path("")
             return
-        novos, ja_existentes = self.m_nomes.add_many(Nome(n, "Planilha") for n in result.nomes)
+        novos, ja_existentes = self.m_servidores.add_many(Servidor("", n, "Planilha") for n in result.nomes)
         info = f"{plural(novos, 'nome adicionado', 'nomes adicionados')} da aba '{result.planilha}'."
         duplicados = ja_existentes + result.duplicados
         if duplicados:
             info += f" {plural(duplicados, 'duplicado ignorado', 'duplicados ignorados')}."
-        if self._sugerir_saida(Path(path)):
-            info += " Saída preenchida com a pasta da planilha."
+        if self._sugerir_pasta(Path(path)):
+            info += " Pasta preenchida com a pasta da planilha."
         self.lbl_planilha.setText(info)
         self.ctx.notify(f"Planilha importada: {Path(path).name}")
         self.show_status("ok", f"Planilha carregada com sucesso. {info}")
 
-    def _sugerir_saida(self, planilha: Path) -> bool:
-        """Preenche "Diretório de saída" com a pasta da planilha, sem sobrescrever uma escolha manual."""
-        atual = self.sel_saida.path()
-        if atual and os.path.normcase(atual) != os.path.normcase(self._saida_sugerida):
+    def _sugerir_pasta(self, planilha: Path) -> bool:
+        """Preenche "Pasta" com a pasta da planilha, sem sobrescrever uma escolha manual."""
+        atual = self.sel_pasta.path()
+        if atual and os.path.normcase(atual) != os.path.normcase(self._pasta_sugerida):
             return False
-        self.sel_saida.set_path(str(planilha.parent))
-        self._saida_sugerida = self.sel_saida.path()
+        self.sel_pasta.set_path(str(planilha.parent))
+        self._pasta_sugerida = self.sel_pasta.path()
         return True
 
     def _refresh_resumo(self) -> None:
-        total = len(self.m_nomes)
-        self.lbl_resumo.setText(
-            f"{plural(total, 'registro (nome ou matrícula) será enviado', 'registros (nomes ou matrículas) serão enviados')} ao script."
-            if total else "Nenhum nome ou matrícula informado ainda.")
+        total = len(self.m_servidores)
+        sem_mat = sum(1 for s in self.m_servidores.items() if not s.matricula)
+        texto = ""
+        if total:
+            texto = f"{plural(total, 'servidor será enviado', 'servidores serão enviados')} ao script"
+            if sem_mat:
+                texto += f" ({sem_mat} sem matrícula)"
+            texto += "."
+        self.lbl_resumo.setText(texto)
 
     # --------------------------------------------------------------- execução
     @guarded
     def _on_start(self) -> None:
-        nomes = [n.texto for n in self.m_nomes.items()]  # valores atuais (inclui edições)
-        if not nomes:
-            raise ValidationError("Adicione ao menos um nome (manualmente ou por planilha) antes de executar.")
-        saida = validate_directory(self.sel_saida.path(), "Diretório de saída")
-        launch = resolve_launch(self.ctx.settings, self.spec.key)
-
-        args = build_ferias_args(nomes, saida)
-        self.run_panel.log.append("info", f"Iniciando '{self.spec.title}' com {len(nomes)} nome(s).")
-        self.run_panel.execute(launch, args)
-
-    # ------------------------------------------------------------ Levantamento
-    @guarded
-    def _on_levantamento(self) -> None:
-        """AutoFérias em modo --sec: planilha + (opcional) --saida + (se houver lista) --registros."""
         if self.run_panel.is_running:
             raise ValidationError("Há uma execução em andamento neste módulo. Aguarde o término.")
-        if not self.sel_planilha.path():
-            raise ValidationError("Selecione a planilha Excel que será processada pelo Levantamento.")
-        planilha = validate_file(self.sel_planilha.path(), "Planilha")
-        saida = self._saida_levantamento()
-        itens = self.m_nomes.items()
-        if not itens and not confirm(
-                self, "Levantamento sem lista",
-                "Nenhum nome ou matrícula foi informado.\n\n"
-                "O Levantamento processará TODAS as linhas da planilha. Deseja continuar?",
-                "Processar tudo"):
-            self.show_status("warn", "Levantamento cancelado.")
-            return
-        launch = resolve_launch(self.ctx.settings, self.spec.key)  # valida antes de criar o temporário
 
-        registros: Path | None = None
-        if itens:
-            try:
-                registros = write_registros_file(item.texto for item in itens)
-            except OSError as exc:
-                raise ValidationError(f"Não foi possível criar o arquivo temporário de registros:\n{exc}") from exc
-        self._registros_tmp = registros
+        # O que está digitado no formulário e ainda não foi adicionado entra na lista.
+        pendente = self._ler_formulario()
+        if pendente is not None:
+            self.m_servidores.add(pendente)  # se já existir, a lista já o contém
+            self._limpar_formulario()
+        servidores = self.m_servidores.items()
+        if not servidores:
+            raise ValidationError("Informe o nome de ao menos um servidor (a matrícula é opcional).")
 
-        args = build_levantamento_args(planilha.resolve(), saida, registros)
-        resumo = plural(len(itens), "registro", "registros") if itens else "todas as linhas"
-        self.run_panel.log.append("info", f"Iniciando 'Levantamento' (--sec) em '{planilha.name}': {resumo}.")
-        if saida is not None:
-            self.run_panel.log.append("info", f"Saída: {saida}")
-        self.run_panel.execute(launch, args, task="Levantamento")
-        if not self.run_panel.is_running:   # não iniciou: o temporário não será mais usado
-            self._descartar_registros()
+        pasta = validate_directory(self.sel_pasta.path(), "Pasta")
+        launch = resolve_launch(self.ctx.settings, self.spec.key)  # valida antes de gravar o arquivo
 
-    def _saida_levantamento(self) -> Path | None:
-        """Pasta de saída (opcional). Não precisa existir: o AutoFérias a cria; precisa ser uma pasta se existir."""
-        texto = self.sel_saida.path()
-        if not texto:
-            return None
+        destino = pasta / SERVIDORES_XLSX
+        self._excel_path = None  # o arquivo da execução anterior deixa de valer
+        self._sync_ui()
         try:
-            destino = Path(texto)
-            if destino.exists() and not destino.is_dir():
-                raise ValidationError(f"O diretório de saída não é uma pasta:\n{destino}")
-            return destino.resolve()
-        except OSError as exc:
-            raise ValidationError(f"Diretório de saída inacessível:\n{texto}\n{exc}") from exc
+            write_servidores(destino, [(s.matricula, s.nome) for s in servidores])
+        except SpreadsheetError as exc:
+            raise ValidationError(str(exc)) from exc
+        self._excel_path = destino.resolve()
 
-    def _descartar_registros(self) -> None:
-        tmp, self._registros_tmp = self._registros_tmp, None
-        discard(tmp)
+        self.run_panel.log.append(
+            "info", f"{SERVIDORES_XLSX} gravado com {plural(len(servidores), 'servidor', 'servidores')}: "
+                    f"{self._excel_path}")
+        self.run_panel.execute(launch, build_ferias_args(self._excel_path), task="Férias")
+        self._sync_ui()
 
     def _on_running_changed(self, running: bool) -> None:
-        self.inputs.setEnabled(not running)
-        if self.btn_levantamento is not None:
-            self.btn_levantamento.setEnabled(not running)
+        self._busy = running
+        self._sync_ui()
 
     def _on_run_finished(self, _result: RunResult) -> None:
-        self._descartar_registros()
+        self._sync_ui()
+
+    # ------------------------------------------------------------ Abrir Excel
+    @guarded
+    def _on_abrir_excel(self) -> None:
+        if self._busy:
+            raise ValidationError("Aguarde o término da execução em andamento.")
+        arquivo = self._excel_path
+        if arquivo is None or not arquivo.is_file():
+            self._excel_path = None
+            self._sync_ui()
+            raise ValidationError(f"{SERVIDORES_XLSX} não encontrado (foi movido, renomeado ou excluído).")
+        try:
+            saida.abrir_arquivo(arquivo)
+        except OSError as exc:
+            raise ValidationError(
+                f"Não foi possível abrir {arquivo}:\n{exc}\n"
+                "Verifique se há um aplicativo padrão para .xlsx.") from exc
+        self.show_status("ok", f"Abrindo {arquivo.name}…")
+
+    # ------------------------------------------------------------ Abrir pasta
+    @guarded
+    def _on_abrir_pasta(self) -> None:
+        pasta = validate_directory(self.sel_pasta.path(), "Pasta")
+        try:
+            saida.criar_explorador().abrir(pasta, False)
+        except OSError as exc:
+            raise ValidationError(f"Não foi possível abrir a pasta:\n{pasta}\n{exc}") from exc
+        self.show_status("ok", f"Pasta aberta: {pasta}")
+
+    # ---------------------------------------------------------------- estado/UI
+    def _pasta_valida(self) -> bool:
+        texto = self.sel_pasta.path()
+        if not texto:
+            return False
+        try:
+            return Path(texto).is_dir()
+        except OSError:
+            return False
+
+    def _sync_ui(self) -> None:
+        busy = self._busy
+        self.inputs.setEnabled(not busy)
+        self.t_servidores.setEnabled(not busy)
+        self.sel_pasta.setEnabled(not busy)
+        if self.btn_abrir_excel is None or self.btn_abrir_pasta is None:
+            return
+        try:
+            excel_ok = self._excel_path is not None and self._excel_path.is_file()
+        except OSError:
+            excel_ok = False
+        self.btn_abrir_excel.setEnabled(excel_ok and not busy)
+        self.btn_abrir_excel.setToolTip(
+            f"Abre {self._excel_path}" if excel_ok
+            else f"Disponível depois de executar (gera {SERVIDORES_XLSX} na pasta selecionada).")
+        pasta_ok = self._pasta_valida()
+        self.btn_abrir_pasta.setEnabled(pasta_ok)
+        self.btn_abrir_pasta.setToolTip(
+            "Abre a pasta selecionada no Explorer." if pasta_ok else "Selecione uma pasta válida.")
 
     def shutdown(self) -> None:
         super().shutdown()
-        self._descartar_registros()

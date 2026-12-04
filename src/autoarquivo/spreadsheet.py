@@ -15,6 +15,7 @@ de "chutar".
 
 from __future__ import annotations
 
+import os
 import re
 from dataclasses import dataclass, field
 from datetime import date, datetime
@@ -319,3 +320,31 @@ def read_preview(path: str | Path) -> SheetPreview:
         ]
         return SheetPreview(headers, body[:PREVIEW_MAX_ROWS], title, len(body) > PREVIEW_MAX_ROWS)
     raise SpreadsheetError("A planilha está vazia.")
+
+
+def write_servidores(path: str | Path, servidores: list[tuple[str, str]]) -> Path:
+    """Grava Servidores.xlsx: coluna A = matrícula (vazia se não houver), coluna B = nome.
+
+    Uma linha por servidor, sem cabeçalho. Escrita via arquivo temporário + substituição.
+    """
+    from openpyxl import Workbook
+
+    path = Path(path)
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Servidores"
+    for matricula, nome in servidores:
+        ws.append([int(matricula) if matricula else None, nome])
+    tmp = path.with_name(path.stem + ".tmp")
+    try:
+        wb.save(tmp)
+        os.replace(tmp, path)
+    except PermissionError as exc:
+        tmp.unlink(missing_ok=True)
+        raise SpreadsheetError(
+            f"Sem permissão para gravar {path.name}. Se estiver aberto no Excel, feche-o:\n{path}"
+        ) from exc
+    except OSError as exc:
+        tmp.unlink(missing_ok=True)
+        raise SpreadsheetError(f"Não foi possível gravar {path.name}:\n{path}\n{exc}") from exc
+    return path

@@ -114,6 +114,22 @@ def validar_registros(registros: Iterable[Registro]) -> tuple[Registro, ...]:
             validos.append(novo)
     return tuple(validos)
 
+@dataclass(frozen=True)
+class Servidor:
+    """Servidor da aba Férias: matrícula opcional ('' = sem matrícula) + nome."""
+    matricula: str
+    nome: str
+    origem: str = "Manual"
+
+    @property
+    def chave(self) -> tuple[str, str]:
+        return (self.matricula, name_key(self.nome))
+
+
+def editar_servidor(s: Servidor, coluna: int, texto: str) -> Servidor:
+    if coluna == 0:
+        return Servidor(normalize_matricula(texto) if texto.strip() else "", s.nome, s.origem)
+    return Servidor(s.matricula, parse_name(texto), s.origem)
 
 @dataclass(frozen=True)
 class MesclaImportacao:
