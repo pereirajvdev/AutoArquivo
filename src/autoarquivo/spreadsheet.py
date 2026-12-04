@@ -323,18 +323,25 @@ def read_preview(path: str | Path) -> SheetPreview:
 
 
 def write_servidores(path: str | Path, servidores: list[tuple[str, str]]) -> Path:
-    """Grava Servidores.xlsx: coluna A = matrícula (vazia se não houver), coluna B = nome.
-
-    Uma linha por servidor, sem cabeçalho. Escrita via arquivo temporário + substituição.
-    """
-    from openpyxl import Workbook
-
+    """Grava servidores no template de ``data/Servidores.xlsx``, a partir da linha 2."""
     path = Path(path)
-    wb = Workbook()
-    ws = wb.active
-    ws.title = "Servidores"
-    for matricula, nome in servidores:
-        ws.append([int(matricula) if matricula else None, nome])
+    template = Path(__file__).resolve().parents[2] / "data" / "Servidores.xlsx"
+    if not template.is_file():
+        raise SpreadsheetError(f"Template de servidores não encontrado:\n{template}")
+
+    try:
+        wb = load_workbook(template)
+        ws = wb.worksheets[0]
+        # Preserva o cabeçalho e limpa somente os campos preenchidos pelo aplicativo.
+        for row in ws.iter_rows(min_row=2, min_col=1, max_col=2):
+            for cell in row:
+                cell.value = None
+        for numero_linha, (matricula, nome) in enumerate(servidores, start=2):
+            ws.cell(row=numero_linha, column=1, value=int(matricula) if matricula else None)
+            ws.cell(row=numero_linha, column=2, value=nome)
+    except Exception as exc:  # noqa: BLE001 - formato/template Excel
+        raise SpreadsheetError(f"Não foi possível carregar o template de servidores:\n{template}\n{exc}") from exc
+
     tmp = path.with_name(path.stem + ".tmp")
     try:
         wb.save(tmp)
@@ -347,4 +354,6 @@ def write_servidores(path: str | Path, servidores: list[tuple[str, str]]) -> Pat
     except OSError as exc:
         tmp.unlink(missing_ok=True)
         raise SpreadsheetError(f"Não foi possível gravar {path.name}:\n{path}\n{exc}") from exc
+    finally:
+        wb.close()
     return path
