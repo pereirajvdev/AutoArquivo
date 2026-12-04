@@ -31,12 +31,13 @@ from PySide6.QtWidgets import (
 )
 
 from .. import saida
-from ..commands import build_ferias_args, build_levantamento_args, build_licencas_ferias_args
+from ..commands import (build_autofaltas_args, build_ferias_args, build_levantamento_args,
+                        build_licencas_ferias_args)
 from ..config import LICENCAS_FERIAS_KEY, ModuleSpec
 from ..launch import resolve_launch
 from ..models import Servidor, editar_servidor
 from ..runner import RunResult
-from ..spreadsheet import SpreadsheetError, read_nomes, write_servidores
+from ..spreadsheet import SpreadsheetError, read_nomes, read_registros_ferias, write_servidores
 from ..table_model import ItemTableModel
 from ..validators import (
     ValidationError,
@@ -68,6 +69,8 @@ class FeriasPage(ModulePage):
         self._excel_path: Path | None = None   # Servidores.xlsx da execução atual
         self._pasta_sugerida = ""              # última pasta preenchida automaticamente
         self._busy = False
+        self._ferias_concluidas = False
+        self._run_is_ferias = False
 
         self._build_ui()
         self.m_servidores.changed.connect(self._refresh_resumo)
@@ -130,8 +133,8 @@ class FeriasPage(ModulePage):
                                         tooltip="Disponível depois de gerar a planilha de férias.")
         self.btn_licencas.clicked.connect(self._on_gerar_licencas)
         self.btn_faltas = make_button("Gerar faltas", "calendar-x",
-                                      tooltip="Funcionalidade reservada para uma versão futura.")
-        self.btn_faltas.setEnabled(False)
+                                      tooltip="Disponível após executar férias com sucesso.")
+        self.btn_faltas.clicked.connect(self._on_gerar_faltas)
         self.btn_abrir_pasta = make_button("Abrir pasta", "folder")
         self.btn_abrir_pasta.clicked.connect(self._on_abrir_pasta)
         actions = [self.btn_abrir_excel, self.btn_licencas, self.btn_faltas, self.btn_abrir_pasta]
@@ -320,6 +323,7 @@ class FeriasPage(ModulePage):
 
         destino = pasta / SERVIDORES_XLSX
         self._excel_path = None  # o arquivo da execução anterior deixa de valer
+        self._ferias_concluidas = False
         self._sync_ui()
         try:
             write_servidores(destino, [(s.matricula, s.nome) for s in servidores])
@@ -343,6 +347,7 @@ class FeriasPage(ModulePage):
         else:
             args = build_ferias_args(self._excel_path)
         set_prop(self.ed_data_levantamento, "invalid", False)
+        self._run_is_ferias = True
         self.run_panel.execute(launch, args, task="Férias")
         self._sync_ui()
 
@@ -350,7 +355,10 @@ class FeriasPage(ModulePage):
         self._busy = running
         self._sync_ui()
 
-    def _on_run_finished(self, _result: RunResult) -> None:
+    def _on_run_finished(self, result: RunResult) -> None:
+        if self._run_is_ferias:
+            self._ferias_concluidas = result.status == "success"
+            self._run_is_ferias = False
         self._sync_ui()
 
     # ------------------------------------------------------------ Abrir Excel
@@ -382,6 +390,26 @@ class FeriasPage(ModulePage):
             raise ValidationError(f"{SERVIDORES_XLSX} não encontrado. Execute férias para gerar a planilha.")
         launch = resolve_launch(self.ctx.settings, LICENCAS_FERIAS_KEY)
         self.run_panel.execute(launch, build_licencas_ferias_args(arquivo), task="Licenças")
+
+    @guarded
+    def _on_gerar_faltas(self) -> None:
+        if self._busy:
+            raise ValidationError("Aguarde o término da execução em andamento.")
+        arquivo = self._excel_path
+        if not self._ferias_concluidas or arquivo is None or not arquivo.is_file():
+            raise ValidationError(f"Execute férias com sucesso para atualizar {SERVIDORES_XLSX} antes de gerar faltas.")
+        pasta = validate_directory(self.sel_pasta.path(), "Pasta")
+        try:
+            importacao = read_registros_ferias(arquivo)
+        except SpreadsheetError as exc:
+            raise ValidationError(str(exc)) from exc
+        launch = resolve_launch(self.ctx.settings, "faltas")
+        args = build_autofaltas_args(importacao.registros, pasta)
+        self.run_panel.execute(launch, args, task="Faltas")
+        self.run_panel.log.append(
+            "info", f"Enviados {plural(len(importacao.registros), 'vínculo', 'vínculos')} da planilha para o AutoFaltas."
+        )
+        self._sync_ui()
 
     # ------------------------------------------------------------ Abrir pasta
     @guarded
@@ -425,6 +453,12 @@ class FeriasPage(ModulePage):
             self.btn_licencas.setToolTip(
                 "Executa o AutoLicenca com a planilha de férias e a opção --matriculas."
                 if excel_ok else f"Disponível depois de gerar {SERVIDORES_XLSX}.")
+        if self.btn_faltas is not None:
+            faltas_ok = excel_ok and self._ferias_concluidas
+            self.btn_faltas.setEnabled(faltas_ok and not busy)
+            self.btn_faltas.setToolTip(
+                "Lê matrícula e período aquisitivo da planilha atualizada e executa o AutoFaltas."
+                if faltas_ok else "Disponível após executar férias com sucesso.")
         pasta_ok = self._pasta_valida()
         self.btn_abrir_pasta.setEnabled(pasta_ok)
         self.btn_abrir_pasta.setToolTip(

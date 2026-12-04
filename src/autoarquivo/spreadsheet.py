@@ -219,6 +219,60 @@ def read_registros(path: str | Path) -> RegistrosImport:
         workbook.close()
 
 
+def read_registros_ferias(path: str | Path) -> RegistrosImport:
+    """Lê matrícula (A) e período aquisitivo (D) da planilha do AutoFérias.
+
+    Os períodos no formato ``dd.mm.aaaa a dd.mm.aaaa`` viram intervalos de anos.
+    Linhas sem matrícula ou período são ignoradas; conteúdo preenchido inválido é erro.
+    """
+    workbook = _open_workbook(path)
+    try:
+        ws = workbook.worksheets[0]
+        registros: list[Registro] = []
+        vistos: set[tuple[str, int, int]] = set()
+        duplicados = 0
+        avisos: list[str] = []
+        padrao = re.compile(r"^\s*(\d{2})[./](\d{2})[./](\d{4})\s+a\s+(\d{2})[./](\d{2})[./](\d{4})\s*$", re.I)
+        for numero, row in enumerate(
+            ws.iter_rows(min_row=2, min_col=1, max_col=4, values_only=True), start=2
+        ):
+            raw_mat, raw_periodo = row[0], row[3]
+            if _blank(raw_mat) and _blank(raw_periodo):
+                continue
+            matricula = _matricula_int(raw_mat)
+            if matricula is None:
+                avisos.append(f"Linha {numero}: matrícula inválida; ignorada.")
+                continue
+            match = padrao.fullmatch(str(raw_periodo or ""))
+            if not match:
+                if _blank(raw_periodo):
+                    avisos.append(f"Linha {numero}: período aquisitivo ausente; ignorada.")
+                    continue
+                raise SpreadsheetError(f"Linha {numero}: período aquisitivo inválido ('{raw_periodo}').")
+            try:
+                inicio = date(int(match[3]), int(match[2]), int(match[1]))
+                fim = date(int(match[6]), int(match[5]), int(match[4]))
+            except ValueError as exc:
+                raise SpreadsheetError(f"Linha {numero}: data inválida no período aquisitivo ('{raw_periodo}').") from exc
+            if inicio > fim:
+                raise SpreadsheetError(f"Linha {numero}: início do período posterior ao fim.")
+            reg = Registro(str(matricula), inicio.year, fim.year)
+            if reg.chave in vistos:
+                duplicados += 1
+            else:
+                vistos.add(reg.chave)
+                registros.append(reg)
+        if not registros:
+            raise SpreadsheetError("Nenhum vínculo válido encontrado nas colunas A (matrícula) e D (período aquisitivo).")
+        return RegistrosImport(registros, avisos, duplicados, ws.title)
+    except SpreadsheetError:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        raise SpreadsheetError(f"Erro ao ler os vínculos de férias:\n{exc}") from exc
+    finally:
+        workbook.close()
+
+
 # ---------------------------------------------------------------------- nomes
 _NAME_EXACT = {"nome", "nomes"}
 _NAME_COMMON = {

@@ -94,6 +94,11 @@ def build_autoficha_args(
     return args
 
 
+def build_autofaltas_args(registros: Iterable[Registro], pasta: Path) -> list[str]:
+    """AutoFaltas recebe vínculos em JSON e a pasta selecionada no painel."""
+    return [ARG_REGISTROS, registros_to_json(registros), ARG_PASTA, str(pasta)]
+
+
 def build_ferias_args(planilha: Path) -> list[str]:
     """AutoFérias: caminho completo de Servidores.xlsx como único argumento posicional."""
     return [str(planilha)]
