@@ -104,6 +104,7 @@ class FeriasPage(ModulePage):
         right_col.addWidget(self._card_servidores(), 2)
         self.run_panel = RunPanel(self.spec.action_text)
         self.chk_levantamento = QCheckBox("Levantamento")
+        self.chk_matriculas = QCheckBox("Matrículas")
         self.ed_data_levantamento = QLineEdit()
         self.ed_data_levantamento.setPlaceholderText("dd/mm/aaaa (opcional)")
         self.ed_data_levantamento.setMaximumWidth(150)
@@ -112,6 +113,10 @@ class FeriasPage(ModulePage):
         levantamento_row.addWidget(self.ed_data_levantamento)
         levantamento_row.addStretch(1)
         self.run_panel.body.insertLayout(0, levantamento_row)
+        matriculas_row = QHBoxLayout()
+        matriculas_row.addWidget(self.chk_matriculas)
+        matriculas_row.addStretch(1)
+        self.run_panel.body.insertLayout(1, matriculas_row)
         right_col.addWidget(self.run_panel, 3)
 
         splitter = QSplitter(Qt.Orientation.Horizontal)
@@ -347,9 +352,10 @@ class FeriasPage(ModulePage):
                 except ValueError as exc:
                     set_prop(self.ed_data_levantamento, "invalid", True)
                     raise ValidationError("Informe a data do Levantamento no formato dd/mm/aaaa.") from exc
-            args = build_levantamento_args(self._excel_path, date_arg)
+            args = build_levantamento_args(
+                self._excel_path, date_arg, matriculas=self.chk_matriculas.isChecked())
         else:
-            args = build_ferias_args(self._excel_path)
+            args = build_ferias_args(self._excel_path, matriculas=self.chk_matriculas.isChecked())
         set_prop(self.ed_data_levantamento, "invalid", False)
         self._run_is_ferias = True
         self.run_panel.execute(launch, args, task="Férias")
@@ -454,6 +460,7 @@ class FeriasPage(ModulePage):
         busy = self._busy
         self.inputs.setEnabled(not busy)
         self.chk_levantamento.setEnabled(not busy)
+        self.chk_matriculas.setEnabled(not busy)
         self.ed_data_levantamento.setEnabled(not busy)
         self.t_servidores.setEnabled(not busy)
         self.sel_pasta.setEnabled(not busy)

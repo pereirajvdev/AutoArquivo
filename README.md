@@ -1,105 +1,86 @@
-# AutoArquivo — Painel de Automações de RH
+# AutoArquivo
 
-Interface desktop (PySide6) que centraliza as automações **Ficha**, **Faltas**, **Licenças** e **Férias**.
+Painel desktop para executar e acompanhar automações de RH. A interface é feita em Python com PySide6 e reúne os módulos **Ficha**, **Faltas**, **Licenças** e **Férias**.
 
-## Estrutura
+## Requisitos
 
-```
-AutoArquivo/
-├── iniciar.bat              # ativa a .venv (cria se não existir) e abre o painel
-├── requirements.txt
-├── README.md
-├── src/
-│   ├── main.py              # ponto de entrada
-│   └── autoarquivo/
-│       ├── config.py        # módulos, caminhos padrão dos scripts, Settings (JSON)
-│       ├── validators.py    # matrícula, anos, nomes, pastas/arquivos
-│       ├── models.py        # Registro, Periodo, Nome, combinar_registros()
-│       ├── table_model.py   # ItemTableModel (modelo genérico, sem duplicatas)
-│       ├── spreadsheet.py   # leitura/interpretação de planilhas (openpyxl)
-│       ├── commands.py      # convenção de argumentos enviados aos scripts
-│       ├── launch.py        # escolha do interpretador Python e do script
-│       ├── runner.py        # ScriptRunner (QProcess: stdout/stderr, cancelar, código)
-│       └── ui/
-│           ├── main_window.py   # navegação lateral + diretório Servidores
-│           ├── registros_page.py# página compartilhada Ficha/Faltas
-│           ├── ferias_page.py, licencas_page.py
-│           ├── run_panel.py     # iniciar/cancelar/progresso/log
-│           ├── widgets.py, dialogs.py, icons.py, styles.py, settings_dialog.py
-└── tests/test_core.py
-```
+- Windows e Python 3.10 ou superior.
+- Os projetos de automação chamados pelo painel (AutoFicha, JMSFicha, AutoFaltas, AutoFérias e conversores) devem estar instalados ou configurados no menu **Configurações**.
 
-## Instalação
+## Instalação e execução
 
-1. Python 3.10+ instalado.
-2. Dê dois cliques em `iniciar.bat`: ele cria a `.venv` e instala as dependências na primeira vez.
+Na primeira execução, dê dois cliques em `iniciar.bat`. O arquivo cria `.venv`, instala as dependências de `requirements.txt` e abre o painel. Nas execuções seguintes, ativa o ambiente existente e inicia o programa.
 
-Manualmente:
+Também é possível instalar e executar pelo terminal:
 
 ```bat
 py -3 -m venv .venv
 .venv\Scripts\activate
-pip install -r requirements.txt
+python -m pip install -r requirements.txt
+python src\main.py
 ```
 
-## Execução
+Para abrir o módulo **Ficha** já com uma pasta específica preenchida:
 
-`iniciar.bat` ou, com a `.venv` ativa, `python src\main.py`.
-
-## Como os scripts são chamados
-
-Cada execução roda `python <script> <argumentos>` via `QProcess`, com a pasta do script como diretório de trabalho,
-`PYTHONUNBUFFERED=1` e `PYTHONIOENCODING=utf-8`. Os argumentos são passados como lista (sem shell), então o JSON chega intacto em `sys.argv`.
-
-**Ficha** e **Faltas** (mesmo padrão):
-
-```
-python main.py --servidores "D:\RH\Servidores" --registros "[{\"matricula\":\"1234\",\"inicio\":2017,\"fim\":2019}]" [--pasta "D:\Documentos"]
+```bat
+python src\main.py --pasta "D:\RH\Resultado"
 ```
 
-* `--registros`: JSON com **todos** os registros consolidados (matrícula normalizada, `inicio`, `fim`; ano único ⇒ `inicio == fim`).
-* A entrada manual gera o produto *matrículas × períodos*; a ele se somam os registros da planilha. Duplicatas são removidas.
-* `--pasta` é omitido quando não informado.
+Dependências diretas: `PySide6` (interface) e `openpyxl` (planilhas Excel).
 
-**Férias**:
+## Módulos
 
-```
-python main.py --nomes "[\"João Silva\",\"Maria Souza\"]" --saida "D:\RH\Resultado"
-```
+- **Ficha:** importa e edita vínculos (matrícula e período), executa as automações, converte os PDFs gerados para Excel e permite abrir ou consolidar as pastas retornadas. Os registros até 2008 são enviados ao JMSFicha; de 2009 em diante, ao AutoFicha. Vínculos que cruzam 2008/2009 são divididos automaticamente.
+- **Faltas:** importa e edita vínculos e executa o AutoFaltas. O painel também oferece a conversão dos PDFs de faltas para Excel quando o conversor estiver configurado.
+- **Férias:** recebe nomes manualmente ou por planilha, gera `Servidores.xlsx` e executa o AutoFérias. Após uma execução bem-sucedida, pode chamar o AutoLicenca e processar faltas a partir dos vínculos da planilha atualizada.
+- **Licenças:** permite montar uma lista de nomes e visualizar/importar e editar uma planilha. A execução da automação de licenças é disponibilizada pelo fluxo de Férias, após a geração de `Servidores.xlsx`.
 
-Exemplo mínimo para o lado do script:
-
-```python
-import argparse, json
-p = argparse.ArgumentParser()
-p.add_argument("--servidores", required=True)
-p.add_argument("--registros", required=True, type=json.loads)
-p.add_argument("--pasta")
-args = p.parse_args()
-```
-
-## Configuração dos scripts e do Python
-
-Padrão por convenção (pastas **irmãs** de `AutoArquivo`, sem nome de usuário no código):
-
-```
-Documents\AutoFicha\src\main.py    Documents\AutoFaltas\src\main.py    Documents\AutoFérias\src\main.py
-```
-
-Tudo pode ser alterado em **Configurações** (menu lateral). Interpretador: o configurado → `.venv` do projeto do script
-(ex.: `AutoFicha\.venv`) → `python` do PATH → o Python do próprio painel.
-As configurações ficam em `%APPDATA%\AutoArquivo\settings.json`; o log técnico em `%APPDATA%\AutoArquivo\autoarquivo.log`.
+Nos módulos com tabelas, as células podem ser editadas diretamente. O painel valida os dados antes de executar e mostra progresso, saída dos scripts e erros. Processos em andamento podem ser cancelados.
 
 ## Planilhas
 
-Cabeçalhos tolerantes (acentos/caixa/pontuação ignorados): `Matrícula`, `Nº Matrícula`, `Ano inicial`, `Ano_Final`, `Início`, `Fim`, ou uma única coluna `Ano`.
-Férias/Licenças: `Nome`, `Nome completo`, `Servidor`... Se houver colunas ambíguas, a leitura é recusada com mensagem explicando o motivo.
-Formato suportado: `.xlsx` / `.xlsm`.
+São aceitos arquivos `.xlsx`, `.xlsm`, `.xltx` e `.xltm`; o formato antigo `.xls` precisa ser salvo como `.xlsx` antes da importação.
 
-## Novos módulos
+Para vínculos, a planilha usa matrícula e datas de início/fim, com cabeçalho detectado pelo painel. No fluxo de Férias, é possível importar nomes e, para faltas, ler matrícula e período aquisitivo da `Servidores.xlsx` gerada pela automação. O painel também oferece prévia de planilhas no módulo Licenças. Cabeçalhos de nomes são reconhecidos sem diferenciar acentos, caixa ou pontuação; cabeçalhos ambíguos geram erro para evitar uma importação incorreta.
 
-Adicione um `ModuleSpec` em `config.MODULES`, uma função `build_*_args` em `commands.py` e registre a página em `PAGE_FACTORIES` (`ui/main_window.py`).
+## Configuração dos scripts
+
+O painel procura os scripts em pastas irmãs do projeto, seguindo estes caminhos padrão:
+
+```text
+<pasta pai>/AutoFicha/src/main.py
+<pasta pai>/JMSFicha/main.py
+<pasta pai>/AutoFaltas/src/main.py
+<pasta pai>/AutoFérias/src/main.py
+<pasta pai>/FichaPDFToExcel/src/main.py
+<pasta pai>/FaltasPDFToExcel/src/main.py
+<pasta pai>/AutoLicenca/src/main.py
+```
+
+Os caminhos dos scripts e o interpretador Python podem ser alterados em **Configurações**. Para cada script, o painel usa o interpretador configurado; se estiver vazio, procura o ambiente `.venv` do projeto do script, o Python no `PATH` e, por fim, o Python do próprio painel.
+
+O diretório padrão **Servidores** aparece na barra superior e é usado pelos fluxos que precisam dele. Configurações, preferências da janela e log técnico são gravados em `%APPDATA%\AutoArquivo` no Windows (`settings.json` e `autoarquivo.log`).
+
+Os scripts são iniciados como processos separados, com argumentos individuais (sem shell), diretório de trabalho definido pelo painel e saída UTF-8. Os argumentos específicos de cada integração estão documentados em `src/autoarquivo/commands.py`.
+
+## Estrutura do projeto
+
+```text
+src/main.py                    Entrada da aplicação
+src/autoarquivo/config.py      Módulos, caminhos padrão e configurações
+src/autoarquivo/commands.py    Argumentos enviados às automações
+src/autoarquivo/launch.py      Resolução do Python e do script
+src/autoarquivo/runner.py      Execução e acompanhamento dos processos
+src/autoarquivo/spreadsheet.py Importação e validação de planilhas
+src/autoarquivo/routing.py     Roteamento de fichas por ano
+src/autoarquivo/consolidacao.py Consolidação de arquivos
+src/autoarquivo/ui/            Janela, páginas, componentes e diálogos
+data/                          Modelos e dados auxiliares
+tests/                         Testes automatizados
+```
 
 ## Testes
 
-`python -m unittest discover -s tests` (núcleo, sem interface).
+```bat
+python -m unittest discover -s tests
+```

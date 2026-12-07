@@ -99,9 +99,12 @@ def build_autofaltas_args(registros: Iterable[Registro], pasta: Path) -> list[st
     return [ARG_REGISTROS, registros_to_json(registros), ARG_PASTA, str(pasta)]
 
 
-def build_ferias_args(planilha: Path) -> list[str]:
+def build_ferias_args(planilha: Path, matriculas: bool = False) -> list[str]:
     """AutoFérias: caminho completo de Servidores.xlsx como único argumento posicional."""
-    return [str(planilha)]
+    args = [str(planilha)]
+    if matriculas:
+        args.append("--matriculas")
+    return args
 
 
 def build_licencas_ferias_args(planilha: Path) -> list[str]:
@@ -134,9 +137,12 @@ def build_levantamento_args(
     data: str | None = None,
     saida: Path | None = None,
     registros: Path | None = None,
+    matriculas: bool = False,
 ) -> list[str]:
     """Argumentos do Levantamento (``--sec``). ``--saida`` e ``--registros`` são omitidos quando não informados."""
     args = [str(planilha), ARG_SEC]
+    if matriculas:
+        args.append("--matriculas")
     if data:
         args.append(data)
     if saida is not None:
