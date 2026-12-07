@@ -430,14 +430,17 @@ class FeriasPage(ModulePage):
     def _on_faltas_pdf_excel(self) -> None:
         if self._busy:
             raise ValidationError("Aguarde o término da execução em andamento.")
-        pasta = validate_directory(self.sel_pasta.path(), "Pasta") / "Faltas"
-        if not pasta.is_dir():
-            raise ValidationError(f"A pasta de faltas não foi encontrada: {pasta}")
+        pasta = validate_directory(self.sel_pasta.path(), "Pasta")
+        faltas_pasta = pasta / "Faltas"
+        if not faltas_pasta.is_dir():
+            raise ValidationError(f"A pasta de faltas não foi encontrada: {faltas_pasta}")
         launch = resolve_launch(self.ctx.settings, FALTAS_EXCEL_KEY)
         # O conversor carrega data/Faltas.xlsx usando caminho relativo. O cwd
         # padrão do runner é src/, então use a raiz do projeto do conversor.
         launch = dataclasses.replace(launch, cwd=launch.script.parent.parent)
-        self.run_panel.execute(launch, [str(pasta)], task="Faltas PDF para Excel")
+        self.run_panel.execute(
+            launch, [str(faltas_pasta), "--pasta", str(pasta)], task="Faltas PDF para Excel"
+        )
         self._sync_ui()
 
     # ------------------------------------------------------------ Abrir pasta
