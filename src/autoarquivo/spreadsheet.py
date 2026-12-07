@@ -243,25 +243,28 @@ def read_registros_ferias(path: str | Path) -> RegistrosImport:
             if matricula is None:
                 avisos.append(f"Linha {numero}: matrícula inválida; ignorada.")
                 continue
-            match = padrao.fullmatch(str(raw_periodo or ""))
-            if not match:
-                if _blank(raw_periodo):
-                    avisos.append(f"Linha {numero}: período aquisitivo ausente; ignorada.")
-                    continue
-                raise SpreadsheetError(f"Linha {numero}: período aquisitivo inválido ('{raw_periodo}').")
-            try:
-                inicio = date(int(match[3]), int(match[2]), int(match[1]))
-                fim = date(int(match[6]), int(match[5]), int(match[4]))
-            except ValueError as exc:
-                raise SpreadsheetError(f"Linha {numero}: data inválida no período aquisitivo ('{raw_periodo}').") from exc
-            if inicio > fim:
-                raise SpreadsheetError(f"Linha {numero}: início do período posterior ao fim.")
-            reg = Registro(str(matricula), inicio.year, fim.year)
-            if reg.chave in vistos:
-                duplicados += 1
-            else:
-                vistos.add(reg.chave)
-                registros.append(reg)
+            if _blank(raw_periodo):
+                avisos.append(f"Linha {numero}: periodo aquisitivo ausente; ignorada.")
+                continue
+            periodos = str(raw_periodo).split(";")
+            matches = [padrao.fullmatch(periodo) for periodo in periodos]
+            if any(match is None for match in matches):
+                raise SpreadsheetError(f"Linha {numero}: periodo aquisitivo invalido ('{raw_periodo}').")
+            for match in matches:
+                assert match is not None
+                try:
+                    inicio = date(int(match[3]), int(match[2]), int(match[1]))
+                    fim = date(int(match[6]), int(match[5]), int(match[4]))
+                except ValueError as exc:
+                    raise SpreadsheetError(f"Linha {numero}: data invalida no periodo aquisitivo ('{raw_periodo}').") from exc
+                if inicio > fim:
+                    raise SpreadsheetError(f"Linha {numero}: inicio do periodo posterior ao fim.")
+                reg = Registro(str(matricula), inicio.year, fim.year)
+                if reg.chave in vistos:
+                    duplicados += 1
+                else:
+                    vistos.add(reg.chave)
+                    registros.append(reg)
         if not registros:
             raise SpreadsheetError("Nenhum vínculo válido encontrado nas colunas A (matrícula) e D (período aquisitivo).")
         return RegistrosImport(registros, avisos, duplicados, ws.title)
