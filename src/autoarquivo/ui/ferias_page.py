@@ -13,6 +13,7 @@ Barra superior (mesmo padrão da Ficha): "Abrir Excel" (Servidores.xlsx da execu
 
 from __future__ import annotations
 
+import dataclasses
 from datetime import datetime
 from pathlib import Path
 
@@ -281,7 +282,11 @@ class FeriasPage(ModulePage):
             self.show_status("error", f"Falha ao interpretar a planilha: {exc}", "Consulte o log.")
             self.sel_planilha.set_path("")
             return
-        novos, ja_existentes = self.m_servidores.add_many(Servidor("", n, "Planilha") for n in result.nomes)
+        servidores = (
+            Servidor(result.matriculas[i] if i < len(result.matriculas) else "", nome, "Planilha")
+            for i, nome in enumerate(result.nomes)
+        )
+        novos, ja_existentes = self.m_servidores.add_many(servidores)
         info = f"{plural(novos, 'nome adicionado', 'nomes adicionados')} da aba '{result.planilha}'."
         duplicados = ja_existentes + result.duplicados
         if duplicados:
@@ -432,6 +437,9 @@ class FeriasPage(ModulePage):
         if not pasta.is_dir():
             raise ValidationError(f"A pasta de faltas não foi encontrada: {pasta}")
         launch = resolve_launch(self.ctx.settings, FALTAS_EXCEL_KEY)
+        # O conversor carrega data/Faltas.xlsx usando caminho relativo. O cwd
+        # padrão do runner é src/, então use a raiz do projeto do conversor.
+        launch = dataclasses.replace(launch, cwd=launch.script.parent.parent)
         self._faltas_excel_running = True
         self.run_panel.execute(launch, [str(pasta)], task="Faltas PDF para Excel")
         self._sync_ui()

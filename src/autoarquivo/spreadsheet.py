@@ -30,6 +30,7 @@ from .models import Registro
 from .validators import (
     ValidationError,
     name_key,
+    normalize_matricula,
     normalize_name,
     parse_date,
     strip_accents,
@@ -58,6 +59,7 @@ class NomesImport:
     avisos: list[str] = field(default_factory=list)
     duplicados: int = 0
     planilha: str = ""
+    matriculas: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -324,6 +326,7 @@ def read_nomes(path: str | Path) -> NomesImport:
             continue
         hdr, col = located
         nomes: list[str] = []
+        matriculas: list[str] = []
         vistos: set[str] = set()
         duplicados = 0
         for row in rows[hdr + 1:]:
@@ -339,9 +342,19 @@ def read_nomes(path: str | Path) -> NomesImport:
                 continue
             vistos.add(key)
             nomes.append(nome)
+            raw_matricula = _cell(row, 0) if col != 0 else None
+            matricula = ""
+            if not _blank(raw_matricula):
+                try:
+                    matricula = normalize_matricula(raw_matricula)
+                except ValidationError:
+                    # A coluna A pode conter outra informação; só importar valores
+                    # que sejam matrículas válidas.
+                    pass
+            matriculas.append(matricula)
         if not nomes:
             raise SpreadsheetError(f"A coluna de nomes da aba '{title}' está vazia.")
-        return NomesImport(nomes, [], duplicados, title)
+        return NomesImport(nomes, [], duplicados, title, matriculas)
     raise SpreadsheetError(
         "Não foi possível identificar a coluna de nomes.\n"
         "Esperado um cabeçalho como 'Nome', 'Nome completo' ou 'Servidor'."
