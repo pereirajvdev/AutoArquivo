@@ -73,6 +73,8 @@ class FeriasPage(ModulePage):
         self._ferias_concluidas = False
         self._run_is_ferias = False
         self._faltas_excel_running = False
+        self._faltas_excel_source: Path | None = None
+        self._faltas_excel_destination: Path | None = None
 
         self._build_ui()
         self.m_servidores.changed.connect(self._refresh_resumo)
@@ -373,6 +375,18 @@ class FeriasPage(ModulePage):
     def _on_run_finished(self, result: RunResult) -> None:
         if self._faltas_excel_running:
             self._faltas_excel_running = False
+            origem = self._faltas_excel_source
+            destino = self._faltas_excel_destination
+            self._faltas_excel_source = None
+            self._faltas_excel_destination = None
+            if result.status == "success" and origem is not None and destino is not None:
+                try:
+                    if not origem.is_file():
+                        raise FileNotFoundError(f"Arquivo gerado não encontrado: {origem}")
+                    origem.replace(destino)
+                    self.run_panel.log.append("info", f"Faltas.xlsx movido para a pasta do projeto: {destino}")
+                except OSError as exc:
+                    self.run_panel.log.append("err", f"Não foi possível mover Faltas.xlsx: {exc}")
         if self._run_is_ferias:
             self._ferias_concluidas = result.status == "success"
             self._run_is_ferias = False
@@ -440,6 +454,8 @@ class FeriasPage(ModulePage):
         # O conversor carrega data/Faltas.xlsx usando caminho relativo. O cwd
         # padrão do runner é src/, então use a raiz do projeto do conversor.
         launch = dataclasses.replace(launch, cwd=launch.script.parent.parent)
+        self._faltas_excel_source = launch.cwd / "data" / "Faltas.xlsx"
+        self._faltas_excel_destination = launch.cwd / "Faltas.xlsx"
         self._faltas_excel_running = True
         self.run_panel.execute(launch, [str(pasta)], task="Faltas PDF para Excel")
         self._sync_ui()
