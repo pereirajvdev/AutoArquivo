@@ -33,7 +33,8 @@ from PySide6.QtWidgets import (
 from .. import saida
 from ..commands import (build_autofaltas_args, build_ferias_args, build_levantamento_args,
                         build_licencas_ferias_args)
-from ..config import FALTAS_EXCEL_KEY, LICENCAS_FERIAS_KEY, ModuleSpec
+from ..config import (FALTAS_EXCEL_KEY, INTERPRETADOR_FERIAS_KEY, LICENCAS_FERIAS_KEY,
+                      ModuleSpec)
 from ..launch import resolve_launch
 from ..models import Servidor, editar_servidor
 from ..runner import RunResult
@@ -67,6 +68,7 @@ class FeriasPage(ModulePage):
         self.btn_faltas: QPushButton | None = None
         self.btn_faltas_excel: QPushButton | None = None
         self.btn_abrir_pasta: QPushButton | None = None
+        self.btn_relatorio: QPushButton | None = None
         self._excel_path: Path | None = None   # Servidores.xlsx da execução atual
         self._pasta_sugerida = ""              # última pasta preenchida automaticamente
         self._busy = False
@@ -143,10 +145,12 @@ class FeriasPage(ModulePage):
         self.btn_faltas.clicked.connect(self._on_gerar_faltas)
         self.btn_faltas_excel = make_button("Faltas PDF para Excel", "file")
         self.btn_faltas_excel.clicked.connect(self._on_faltas_pdf_excel)
+        self.btn_relatorio = make_button("Gerar Relatório", "file")
+        self.btn_relatorio.clicked.connect(self._on_gerar_relatorio)
         self.btn_abrir_pasta = make_button("Abrir pasta", "folder")
         self.btn_abrir_pasta.clicked.connect(self._on_abrir_pasta)
         actions = [self.btn_abrir_excel, self.btn_licencas, self.btn_faltas,
-                   self.btn_faltas_excel, self.btn_abrir_pasta]
+                   self.btn_faltas_excel, self.btn_relatorio, self.btn_abrir_pasta]
 
         row = QHBoxLayout()
         row.setContentsMargins(0, 0, 0, 0)
@@ -427,6 +431,15 @@ class FeriasPage(ModulePage):
         self._sync_ui()
 
     @guarded
+    def _on_gerar_relatorio(self) -> None:
+        if self._busy:
+            raise ValidationError("Aguarde o término da execução em andamento.")
+        pasta = validate_directory(self.sel_pasta.path(), "Pasta")
+        launch = resolve_launch(self.ctx.settings, INTERPRETADOR_FERIAS_KEY)
+        self.run_panel.execute(launch, [str(pasta)], task="Gerar Relatório")
+        self._sync_ui()
+
+    @guarded
     def _on_faltas_pdf_excel(self) -> None:
         if self._busy:
             raise ValidationError("Aguarde o término da execução em andamento.")
@@ -471,6 +484,12 @@ class FeriasPage(ModulePage):
         self.ed_data_levantamento.setEnabled(not busy)
         self.t_servidores.setEnabled(not busy)
         self.sel_pasta.setEnabled(not busy)
+        if self.btn_relatorio is not None:
+            pasta_ok = self._pasta_valida()
+            self.btn_relatorio.setEnabled(pasta_ok and not busy)
+            self.btn_relatorio.setToolTip(
+                "Executa InterpretadorFerias com a pasta selecionada."
+                if pasta_ok else "Selecione uma pasta válida para gerar o relatório.")
         if self.btn_abrir_excel is None or self.btn_abrir_pasta is None:
             return
         try:
