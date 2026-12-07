@@ -327,7 +327,9 @@ def read_nomes(path: str | Path) -> NomesImport:
         hdr, col = located
         nomes: list[str] = []
         matriculas: list[str] = []
-        vistos: set[str] = set()
+        # Cada linha representa um vínculo. O nome sozinho não identifica
+        # o registro: a mesma pessoa pode ter matrículas/vínculos distintos.
+        vistos: set[tuple[str, str]] = set()
         duplicados = 0
         for row in rows[hdr + 1:]:
             raw = _cell(row, col)
@@ -336,12 +338,6 @@ def read_nomes(path: str | Path) -> NomesImport:
             nome = normalize_name(raw)
             if not any(c.isalpha() for c in nome):
                 continue
-            key = name_key(nome)
-            if key in vistos:
-                duplicados += 1
-                continue
-            vistos.add(key)
-            nomes.append(nome)
             raw_matricula = _cell(row, 0) if col != 0 else None
             matricula = ""
             if not _blank(raw_matricula):
@@ -351,6 +347,12 @@ def read_nomes(path: str | Path) -> NomesImport:
                     # A coluna A pode conter outra informação; só importar valores
                     # que sejam matrículas válidas.
                     pass
+            key = (matricula, name_key(nome))
+            if key in vistos:
+                duplicados += 1
+                continue
+            vistos.add(key)
+            nomes.append(nome)
             matriculas.append(matricula)
         if not nomes:
             raise SpreadsheetError(f"A coluna de nomes da aba '{title}' está vazia.")

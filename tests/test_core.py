@@ -125,7 +125,16 @@ class SpreadsheetTests(unittest.TestCase):
         f = self.dir / "n.xlsx"
         make_xlsx(f, [["Matrícula", "Nome", "Nome da Mãe"], [1, "João  Silva", "Ana"], [2, "joao silva", "Bia"], [3, "Maria Souza", "C"]])
         res = spreadsheet.read_nomes(f)
-        self.assertEqual(res.nomes, ["João Silva", "Maria Souza"])
+        self.assertEqual(res.nomes, ["João Silva", "joao silva", "Maria Souza"])
+        self.assertEqual(res.matriculas, ["1", "2", "3"])
+        self.assertEqual(res.duplicados, 0)
+
+    def test_nomes_deduplica_mesmo_vinculo(self):
+        f = self.dir / "n3.xlsx"
+        make_xlsx(f, [["Matrícula", "Nome"], [1, "João Silva"], [1, "joao silva"], [2, "João Silva"]])
+        res = spreadsheet.read_nomes(f)
+        self.assertEqual(res.nomes, ["João Silva", "João Silva"])
+        self.assertEqual(res.matriculas, ["1", "2"])
         self.assertEqual(res.duplicados, 1)
 
     def test_nomes_sem_coluna(self):
